@@ -5,3 +5,12 @@ results/
 __pycache__/
 *.pyc
 .DS_Store
+# LaTeX 编译的中间文件
+*.aux
+*.log
+*.out
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.xdv

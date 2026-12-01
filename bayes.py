@@ -26,6 +26,10 @@
         ∂V0*/∂p = −(∂E/∂p)/(∂E/∂V0) 外推；收敛容差 |Q_model − Q_exp| < 1e-5 MeV，对观测量的影响 ≤ 5e-5 dex。
 EC 代理（--ec <代理.npz>，ecq.py 训练）：log_prob 改用特征向量延拓代理求 V0*、宽度、位次与判据；代理残差超过其阈值
       或出了插值范围时退回精确的 qforward.at_Q；blobs 的 nit 为 0 表示用了代理。代理须由本区后验训练，并经 ecq.py --check 检验。
+显式 V0（--v0 sample）：V0 当采样参数（先验为 PRIOR["V0"] 上的均匀分布），不解 V0*。在给定 V0 处对角化，按参考态重叠选态、
+      再查判据，选中态的本征能量即 Q_model；Q_exp 作为数据进似然（σ_Q 取实验误差，--sigq 可另加模型偏差），不乘 |∂E/∂V0|⁻¹。
+      σ_Q 只取实验误差时与缺省写法是同一个后验（两者只差常数 √(2π) σ_Q，见 docs/v0_explicit.py），但后验在 V0 方向是
+      宽约 5e-5 MeV 的弯曲薄片，采样效率见该检验。这种链不求证据。
 采样：emcee 仿射不变系综；walker 初始位置从先验抽取（不偏向任何峰）；多进程并行（每进程 BLAS 单线程）；每 50 步写检查点。
 分析：丢掉前 1/3 作 burn-in。输出中位数与 68%/95% 区间、后验收缩 1 − σ²_post/σ²_prior、相关矩阵、先验归一坐标中后验协方差的
       本征值（僵硬/松弛方向）、高斯近似的信息增益（KL，nats）、最小 χ²、后验预测（含 6⁺）与实验的对照、自相关时间；
@@ -56,14 +60,15 @@ LABEL = dict(V0=r"$V_0$ (MeV)", R0=r"$R_0$ (fm)", a=r"$a$ (fm)", beta2=r"$\beta_
 _W = {}                                                              # 每个进程的状态：核素、放开的参数、V0* 缓存
 
 
-def init(name, rank, free, sig, ranks=(0, 10 ** 6), six=None, prior=None, gauss=None, ec=None):
+def init(name, rank, free, sig, ranks=(0, 10 ** 6), six=None, prior=None, gauss=None, ec=None, v0="integrate", sigq=0.0):
     """进程初始化：建核素与参考态，缓存参考点（V0_ref 与 ∂V0*/∂p）。ranks 为本区允许的跟踪态位次（闭区间）；
     six 为 6⁺ 数据的选择（None 或 (键, 假定相对误差)，见 qforward.observed）；prior 为本次运行的先验范围（缺省 PRIOR）；
-    gauss 为改用高斯先验的参数 {名: (μ, σ)}；ec 为 EC 代理文件（相对本目录，None 时用精确模型）。"""
+    gauss 为改用高斯先验的参数 {名: (μ, σ)}；ec 为 EC 代理文件（相对本目录，None 时用精确模型）；
+    v0 为 V0 的处理（"integrate"：解析积掉；"sample"：当采样参数，见文件头）；sigq 为显式 V0 时 Q 的模型偏差 (MeV)。"""
     import qforward as qf
     n = qf.Nucleus(name, rank, six=_six(six))
     _W.update(qf=qf, n=n, free=list(free), sig=dict(sig), ranks=tuple(ranks), cache=[], prior={**PRIOR, **(prior or {})},
-              gauss={k: tuple(v) for k, v in (gauss or {}).items()})
+              gauss={k: tuple(v) for k, v in (gauss or {}).items()}, v0=v0, sigq=float(sigq))
     _remember(n.defaults, n.V0_ref, qf.predict(n, n.V0_ref))
     if ec:
         import ecq
@@ -98,8 +103,39 @@ def _remember(q, V0, pr):
         del _W["cache"][1:1000]                                      # 保留参考点，丢掉最早的一批
 
 
+def _log_prob_v0(x):
+    """显式 V0（--v0 sample）：x = (V0, 放开的势参数…, u)。在给定 V0 处对角化，取与参考态重叠最大的态（qforward.predict），
+    再要求判据与位次；该态的本征能量即 Q_model，与 Q_exp 比较进似然。不解 V0*，也不乘 |∂E/∂V0|⁻¹（V0 已是采样参数）。"""
+    qf, n, free, pri = _W["qf"], _W["n"], _W["free"], _W["prior"]
+    blob = np.full(len(BLOBS), np.nan)
+    V0, th, u = x[0], dict(zip(free, x[1:-1])), x[-1]
+    if any(not pri[k][0] <= v <= pri[k][1] for k, v in [("V0", V0), *th.items(), ("u", u)]):
+        blob[-1] = 1
+        return -np.inf, blob
+    try:
+        pr = qf.predict(n, V0, **th)
+    except (ValueError, RuntimeError, np.linalg.LinAlgError):
+        blob[-1] = 2
+        return -np.inf, blob
+    i = pr.info
+    blob[:-1] = [V0, pr.Q, np.log10(pr.half_life(1.0)), *pr.branches(), i["dEdV0"], i["rank"], i["w_G"], i["overlap"], 0]
+    if not i["criteria_ok"]:
+        blob[-1] = 3
+        return -np.inf, blob
+    if not _W["ranks"][0] <= i["rank"] <= _W["ranks"][1]:
+        blob[-1] = 5
+        return -np.inf, blob
+    r = pr.y(10.0 ** u, len(n.y)) - n.y
+    lq = -0.5 * (pr.Q - n.Q) ** 2 / (n.sQ ** 2 + _W["sigq"] ** 2)     # Q 项：Q_exp 是数据
+    lg = -0.5 * sum(((th[k] - m) / s) ** 2 for k, (m, s) in _W["gauss"].items())
+    blob[-1] = 0
+    return lq - 0.5 * r @ np.linalg.solve(cov_total(n, _W["sig"]), r) + lg, blob
+
+
 def log_prob(x):
-    """x = (放开的势参数…, u)。返回 (ln p, blobs)；ln p 不含与参数无关的常数。"""
+    """x = (放开的势参数…, u)；显式 V0 时 x = (V0, 放开的势参数…, u)。返回 (ln p, blobs)；ln p 不含与参数无关的常数。"""
+    if _W.get("v0") == "sample":
+        return _log_prob_v0(x)
     qf, n, free = _W["qf"], _W["n"], _W["free"]
     blob = np.full(len(BLOBS), np.nan)
     th, u = dict(zip(free, x[:-1])), x[-1]
@@ -166,7 +202,7 @@ def run(args):
 
     import emcee
     free = args.free
-    names = [*free, "u"]
+    names = ["V0", *free, "u"] if args.v0 == "sample" else [*free, "u"]
     ndim, nw = len(names), args.nwalkers
     rng = np.random.default_rng(args.seed)
     path = HERE / "results" / f"{args.nucleus}_bayes_{args.tag}.npz"
@@ -174,11 +210,13 @@ def run(args):
     gauss = {k: tuple(v) for k, v in (args.gauss_dict or {}).items()}                 # 改用高斯先验的参数
     assert set(gauss) <= set(free), "高斯先验只能给放开的势参数"
     assert not args.ec or set(free) == {"R0", "a", "beta2", "beta4", "Rc"}, "EC 代理要求放开 R0 a beta2 beta4 Rc"
+    assert not (args.ec and args.v0 == "sample"), "EC 代理只用于 V0 解析积掉的写法"
     path.parent.mkdir(exist_ok=True)
     prev = dict(np.load(path, allow_pickle=True)) if args.resume else None   # 续跑：读入旧链，从其末态接着采样
     meta = dict(nucleus=args.nucleus, rank=args.rank, free=free, names=names, prior={k: prior[k] for k in ["V0", *names]},
                 sig_disc=SIG_DISC, nwalkers=nw, nsteps=args.nsteps, seed=args.seed, procs=args.procs, blobs=BLOBS,
-                ranks=args.ranks, moves=args.moves, init=args.init, six=args.six, gauss=gauss, ec=args.ec, criterion="nodes within nuclear range r_vanish(eps=1%) (2026-11-26)")
+                ranks=args.ranks, moves=args.moves, init=args.init, six=args.six, gauss=gauss, ec=args.ec, v0=args.v0,
+                sigq=args.sigq, criterion="nodes within nuclear range r_vanish(eps=1%) (2026-11-26)")
     if prev is not None:
         old = json.loads(str(prev["meta"]))
         meta = dict(old, nsteps=prev["chain"].shape[0] + args.nsteps, resumed=old.get("resumed", []) + [dict(at=prev["chain"].shape[0], seed=args.seed)])
@@ -186,23 +224,28 @@ def run(args):
     moves = None if args.moves == "stretch" else [(emcee.moves.DEMove(), 0.8), (emcee.moves.DESnookerMove(), 0.2)]
     t0 = time.perf_counter()
     with mp.get_context("spawn").Pool(args.procs, initializer=init,
-                                      initargs=(args.nucleus, args.rank, free, SIG_DISC, args.ranks, args.six, prior, gauss, args.ec)) as pool:
+                                      initargs=(args.nucleus, args.rank, free, SIG_DISC, args.ranks, args.six, prior, gauss, args.ec,
+                                                args.v0, args.sigq)) as pool:
         pos, tried, why = [], 0, {}
         if prev is not None:                                         # 续跑：直接用旧链最后一步的 walker 位置
             pos = list(prev["chain"][-1])
             assert np.isfinite(prev["lnp"][-1]).all(), "旧链末态有不可算的 walker"
         elif args.init:                                                # 初始位置取自已有链中本区的样本（重新计算 ln p）
             old = np.load(args.init, allow_pickle=True)
-            ch, rk = old["chain"], old["blobs"][..., BLOBS.index("rank")]
+            ch, bl = old["chain"], old["blobs"]
+            rk = bl[..., BLOBS.index("rank")]
             b = ch.shape[0] // 3
             ok = np.isfinite(old["lnp"][b:]) & (rk[b:] >= args.ranks[0]) & (rk[b:] <= args.ranks[1])
-            pool_x = ch[b:][ok]
-            sel = pool_x[rng.choice(len(pool_x), min(len(pool_x), 3 * nw), replace=False)]
+            pool_x, pool_b = ch[b:][ok], bl[b:][ok]
+            idx = rng.choice(len(pool_x), min(len(pool_x), 3 * nw), replace=False)
+            sel, selb = pool_x[idx], pool_b[idx]
             old_names = json.loads(str(old["meta"]))["names"]
-            # 旧链没有的参数（参数向量变大时）取 Ni–Ren 值加 2% 先验宽度的抖动，限制在先验内
+            # 旧链没有的参数（参数向量变大时）取 Ni–Ren 值加 2% 先验宽度的抖动，限制在先验内；
+            # 显式 V0 而旧链把 V0 积掉时，V0 取旧链 blobs 中的 V0*（正在 E = Q 的根上）
             from qforward import Nucleus
             dflt = {**Nucleus(args.nucleus, args.rank).defaults, "u": -1.0}
             cand = np.column_stack([sel[:, old_names.index(k)] if k in old_names else
+                                    selb[:, BLOBS.index("V0")] if k == "V0" else
                                     np.clip(dflt[k] + 0.02 * (prior[k][1] - prior[k][0]) * rng.standard_normal(len(sel)), *prior[k])
                                     for k in names])
             for c, (lp, bl) in zip(cand, pool.map(log_prob, cand)):
@@ -273,6 +316,7 @@ def evidence(path, nis=3000, procs=4, seed=2, ec=None):
     from scipy.stats import multivariate_t
     L = _load(path)
     meta, S = L["meta"], L["S"]
+    assert meta.get("v0", "integrate") == "integrate", "显式 V0 的链不求证据：后验在 V0 方向宽约 5e-5 MeV，提议分布打不中"
     n = qf.Nucleus(meta["nucleus"], meta["rank"], six=_six(meta.get("six")))
     C = cov_total(n, meta["sig_disc"])
     gauss = meta.get("gauss") or {}
@@ -333,10 +377,11 @@ def report(stem, meta, S, B, head):
     """后验摘要与指标（打印，写 stem.json），并画角图与后验预测图。"""
     import qforward as qf
     names = meta["names"]
-    V0 = B[:, BLOBS.index("V0")]
     n = qf.Nucleus(meta["nucleus"], meta["rank"], six=_six(meta.get("six")))
-    cols = ["V0", *names]
-    P = np.column_stack([V0, S])                                     # V0*、放开的参数、u
+    if meta.get("v0") == "sample":                                   # 显式 V0：V0 已在样本的第一列
+        cols, P, S, names = names, S, S[:, 1:], names[1:]
+    else:
+        cols, P = ["V0", *names], np.column_stack([B[:, BLOBS.index("V0")], S])   # V0*、放开的参数、u
     D = [_pdist(meta["prior"], meta.get("gauss"), k) for k in cols]
     sd = np.array([d.std() for d in D]) * np.sqrt(12)               # 先验的“等效宽度”：均匀时即盒宽
     q = np.percentile(P, [2.5, 16, 50, 84, 97.5], axis=0)
@@ -451,6 +496,9 @@ def main():
     ap.add_argument("--gauss", nargs=3, action="append", metavar=("NAME", "MU", "SIG"),
                     help="把某个放开的势参数改为截断在其先验范围内的高斯 N(MU, SIG²)（可重复），记入链文件")
     ap.add_argument("--ec", help="EC 代理文件（相对本目录，由 ecq.py --build 训练）；缺省用精确模型")
+    ap.add_argument("--v0", choices=["integrate", "sample"], default="integrate",
+                    help="V0 的处理：integrate（缺省）在 E = Q 的根上解析积掉；sample 当采样参数，Q 进似然（见文件头）")
+    ap.add_argument("--sigq", type=float, default=0.0, help="--v0 sample 时 Q 的模型偏差 (MeV)；缺省 0，只用实验误差")
     ap.add_argument("--init", help="从已有 .npz 中本区的样本取初始位置（缺省从先验抽取）")
     ap.add_argument("--resume", help="续跑已有的 .npz：从末态接着采样 --nsteps 步，接在原链后（设定取自该文件）")
     ap.add_argument("--analyze", help="只分析已有的 .npz")
@@ -460,7 +508,7 @@ def main():
     args = ap.parse_args()
     args.prior_dict = {k: (float(lo), float(hi)) for k, lo, hi in (args.prior or [])}
     args.gauss_dict = {k: (float(mu), float(sg)) for k, mu, sg in (args.gauss or [])}
-    args.nwalkers = args.nwalkers or 2 * (len(args.free) + 1)          # 参数为放开的势参数与 u
+    args.nwalkers = args.nwalkers or 2 * (len(args.free) + 1 + (args.v0 == "sample"))   # 参数为放开的势参数、u（及显式 V0）
     if args.analyze:
         analyze(Path(args.analyze))
     elif args.evidence:
@@ -471,7 +519,7 @@ def main():
         m = json.loads(str(np.load(args.resume, allow_pickle=True)["meta"]))
         for k in ("nucleus", "rank", "free", "ranks", "moves", "six", "nwalkers"):
             setattr(args, k, m[k])
-        args.ec = m.get("ec")
+        args.ec, args.v0, args.sigq = m.get("ec"), m.get("v0", "integrate"), m.get("sigq", 0.0)
         args.prior_dict, args.gauss_dict = m["prior"], m.get("gauss") or {}
         args.tag = Path(args.resume).stem.split("_bayes_", 1)[1]
         analyze(run(args))
