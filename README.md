@@ -199,8 +199,12 @@ python3 bayes.py --analyze results/252Cf_bayes_gp_I.npz                    # 只
 python3 bayes.py --ranks 0 42 --moves de --init <已有链.npz> --nsteps 3600 --seed 11 --tag I
 python3 bayes.py --ranks 43 60 --moves de --init <已有链.npz> --nsteps 3600 --seed 12 --tag II
 python3 bayes.py --resume results/252Cf_bayes_gp_II.npz --nsteps 3000       # 链不够长时从末态续跑（接在原链后，设定取自原文件）
-# 改某个势参数的先验：--prior 定截断范围，--gauss 在其中放截断高斯（walker 缺省为 2 × 维数）
-python3 bayes.py --free R0 a beta2 beta4 Rc --prior a 0.2745 0.8745 --gauss a 0.5745 0.10 --ranks 43 60 --moves de --tag gp_II
+# 改某个势参数的先验：--prior 定截断范围，--gauss 在其中放截断高斯（walker 缺省为 2 × 维数）。代码缺省先验与正式链不同，
+# 正式链 gp_II 的完整设定如下（gp_I 改为 --ranks 0 42 --seed 51 --init results/252Cf_bayes_b4w_I.npz --tag gp_I）：
+python3 bayes.py --free R0 a beta2 beta4 Rc --six Ba70 0.5 --ranks 43 60 --moves de \
+    --prior R0 6.806 9.206 --prior a 0.2745 0.8745 --prior Rc 7.9442 10.9442 --prior beta4 -0.2 0.15 \
+    --gauss R0 8.006 0.40 --gauss a 0.5745 0.10 --gauss Rc 9.4442 0.50 \
+    --nsteps 15000 --seed 52 --init results/252Cf_bayes_b4w_II.npz --tag gp_II
 # EC 代理：由本区后验训练 → 与精确模型对照 → 采样或求证据时用 --ec（残差大时自动退回精确模型）
 python3 ecq.py --build results/252Cf_bayes_gp_II.npz --ntrain 80 --seed 11   # 写出 results/252Cf_ec_gp_II.npz
 python3 ecq.py --check results/252Cf_ec_gp_II.npz --ntest 200 --nprior 50
