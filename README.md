@@ -23,6 +23,7 @@
 | `docs/barrier_decay.py`、`docs/barrier_decay.png`、`docs/barrier_decay.json` | 势垒区指数衰减的来源（约 2 s）：数值衰减率与 WKB 对照、同一组基下不同能量的本征矢、B=0 与自洽 B 的本征矢之差 |
 | `docs/potentials.py`、`docs/potentials.png`、`docs/potentials.json` | 各项势能的径向形状与大小（核势各取向、各道有效势、对数坐标下的衰减），以及外区去掉核势（标准 R 矩阵的假设）时 T½ 随匹配半径的变化（约 4 s） |
 | `docs/ec5d_probe.py`、`docs/ec5d_probe.json` | 5 维 EC 可行性检验：误差随训练点数的收敛、外区核势尾的影响（见「计算效率」；需要 `results/252Cf_bayes_gp_II.npz`） |
+| `docs/ec_figs.py`、`docs/ec_accuracy.pdf`、`docs/ec_posterior.pdf`、`docs/ec_figs.json` | `ccrm_bayes.tex` 第 8.4 节的 EC 说明图：误差随训练点数、留出点上残差与误差（与 `ecq.py --check` 同一组点，约 25 s，结果存 json）、EC 链与精确链的边缘后验（需要 `results/` 下两区的代理与 `gp_*`、`ecgp_*` 链） |
 | `docs/v0_explicit.py`、`.png`、`.json` | 显式 V0 写法的检验：选态的唯一性、与 V0 解析积掉的写法是否同一后验、能否直接采样及为何采不动（见「显式 V0」；需要 `results/252Cf_bayes_gp_{I,II}.npz`） |
 | `docs/md2pdf.py`、`docs/ccrm_formulas.pdf` | 把公式文档编译成 PDF 的脚本（xelatex + ctex，需 TeX Live）及编译结果；在 VS Code 中也可用 Markdown 预览（Cmd+K V）阅读 |
 | `data/252Cf.json` | 实验输入，附来源；`data/ensdf_*.csv` 为原始数据库响应 |
@@ -213,6 +214,7 @@ python3 bayes.py --evidence results/252Cf_bayes_gp_II.npz --nis 8000 --ec result
 # 显式 V0：V0 当采样参数、Q 进似然（σ_Q 取实验误差，--sigq 可加模型偏差）；不能与 --ec、--evidence 同用，见下文「显式 V0」
 python3 bayes.py ... --v0 sample --init results/252Cf_bayes_gp_II.npz        # V0 的初值取旧链的 V0*
 python3 docs/v0_explicit.py                                                  # 显式 V0 的检验：唯一性、等价性、可采样性（约 5 min）
+python3 docs/ec_figs.py                                                      # ccrm_bayes.tex 的 EC 说明图（--recompute 重算留出点，约 25 s）
 python3 bayes.py --evidence results/252Cf_bayes_gp_I.npz                   # 两区各做一次
 python3 bayes.py --combine results/252Cf_bayes_gp_I.npz results/252Cf_bayes_gp_II.npz --tag gp_I_II
 ```
