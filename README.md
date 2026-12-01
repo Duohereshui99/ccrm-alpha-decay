@@ -43,7 +43,7 @@
   - gp 精确链 `gp_*`、EC 链 `ecgp_*` 与 EC 代理 `252Cf_ec_gp_*`；
   - 单态计算的输出（`252Cf.json`、`252Cf_output.txt`、`252Cf_single.*`、波函数图表）；
   - 正文引用的四张诊断图（`beta2_scan`、`b2b4_scan`、`P0_ridge`、`b4_origin`）。
-- `gp_*` 与 `ecgp_*` 的 `meta.init` 指向 `b4w_*` 链，按原样复现初始位置须先把它们放回。
+- `gp_*` 与 `ecgp_*` 的 `meta.init` 指向 `b4w_*` 链，按原样复现初始位置须先把它们放回。一般重跑改用 `--init results/252Cf_bayes_gp_{I,II}.npz`，并换新标签（见「常用命令」）。
 - 下文对旧版本的描述作为记录保留。
 
 ## 252Cf 的实验输入
@@ -201,11 +201,12 @@ python3 bayes.py --ranks 0 42 --moves de --init <已有链.npz> --nsteps 3600 --
 python3 bayes.py --ranks 43 60 --moves de --init <已有链.npz> --nsteps 3600 --seed 12 --tag II
 python3 bayes.py --resume results/252Cf_bayes_gp_II.npz --nsteps 3000       # 链不够长时从末态续跑（接在原链后，设定取自原文件）
 # 改某个势参数的先验：--prior 定截断范围，--gauss 在其中放截断高斯（walker 缺省为 2 × 维数）。代码缺省先验与正式链不同，
-# 正式链 gp_II 的完整设定如下（gp_I 改为 --ranks 0 42 --seed 51 --init results/252Cf_bayes_b4w_I.npz --tag gp_I）：
+# 正式链 gp_II 的完整设定如下，初始位置改从现有 gp 链取（原来的 b4w_* 已移入废纸篓）；标签换新名字，以免覆盖起步用的链；
+# 没有旧链时去掉 --init（从先验抽）。gp_I 改为 --ranks 0 42 --seed 51 --init results/252Cf_bayes_gp_I.npz --tag gp_I_rerun：
 python3 bayes.py --free R0 a beta2 beta4 Rc --six Ba70 0.5 --ranks 43 60 --moves de \
     --prior R0 6.806 9.206 --prior a 0.2745 0.8745 --prior Rc 7.9442 10.9442 --prior beta4 -0.2 0.15 \
     --gauss R0 8.006 0.40 --gauss a 0.5745 0.10 --gauss Rc 9.4442 0.50 \
-    --nsteps 15000 --seed 52 --init results/252Cf_bayes_b4w_II.npz --tag gp_II
+    --nsteps 15000 --seed 52 --init results/252Cf_bayes_gp_II.npz --tag gp_II_rerun
 # EC 代理：由本区后验训练 → 与精确模型对照 → 采样或求证据时用 --ec（残差大时自动退回精确模型）
 python3 ecq.py --build results/252Cf_bayes_gp_II.npz --ntrain 80 --seed 11   # 写出 results/252Cf_ec_gp_II.npz
 python3 ecq.py --check results/252Cf_ec_gp_II.npz --ntest 200 --nprior 50
