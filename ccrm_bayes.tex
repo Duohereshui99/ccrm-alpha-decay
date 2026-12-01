@@ -1,0 +1,548 @@
+% 编译：xelatex ccrm_bayes.tex（两遍，生成目录与交叉引用）
+\documentclass[UTF8,a4paper,11pt]{ctexart}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs,tabularx,longtable,array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\setlist{itemsep=2pt,topsep=3pt}
+\DeclareRobustCommand{\code}[1]{\texttt{\detokenize{#1}}}
+\pdfstringdefDisableCommands{\def\code#1{\detokenize{#1}}}
+\newcommand{\Qexp}{Q_{\mathrm{exp}}}
+\newcommand{\Qm}{Q_{\mathrm{model}}}
+\newcommand{\sQ}{\sigma_Q}
+\newcommand{\T}{^{\mathsf T}}
+\newcommand{\dd}{\mathrm{d}}
+\renewcommand{\arraystretch}{1.15}
+
+\title{quasibound：耦合道 R 矩阵实能量本征值法\\与贝叶斯推断的代码说明}
+\author{}
+\date{2026 年 11 月 30 日（对应仓库分支 \code{bayes-forward-ec}）}
+
+\begin{document}
+\maketitle
+\begin{abstract}
+本文档说明 \code{quasibound} 目录中代码的物理模型、数值方法、选态与筛选判据、贝叶斯推断的写法、特征向量延拓（EC）代理，以及 ${}^{252}$Cf 的现行结果。
+前向模型是形变偶偶核 $\alpha$ 衰变的耦合道（CC）R 矩阵实能量本征值法（Ni \& Ren, PRC 81, 064318 (2010) 的模型）：给定势参数，求出 $\alpha$+子核体系中与参考态对应的准束缚态，得到其能量 $\Qm$ 与各道宽度 $\Gamma_\ell$（$\ell=0,2,4,6$）。
+推断对全部参数 $(V_0,R_0,a,\beta_2,\beta_4,R_c,P_0)$ 做贝叶斯分析，$\Qexp$ 带实验误差进入似然；由于 $\sQ=4.06\times10^{-5}$~MeV 极小，$V_0$ 方向的积分以解析方式完成（求根 + Jacobian），其余参数用 emcee 采样。
+文中公式与代码一一对应，函数名用等宽字体标出。
+\end{abstract}
+\tableofcontents
+\newpage
+
+%=====================================================================
+\section{总览}
+
+\subsection{文件与数据流}
+\begin{center}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.2cm}X}
+\toprule
+文件 & 内容 \\
+\midrule
+\code{ccrm.py} & 前向求解器：体系与势（\code{System}、\code{Potential}）、内区网格与哈密顿量、外区传播、B 自洽、宽度（\code{solve}）；共振态判定（\code{candidates}）；Wildermuth 判据（\code{wildermuth}）。\\
+\code{qforward.py} & 推断用前向接口：核素与参考态（\code{Nucleus}）、参数向量 $\to$ 预测（\code{predict}）、$V_0$ 求根（\code{at_Q}）、实验量与协方差（\code{observed}）。\\
+\code{bayes.py} & 后验 \code{log_prob}、采样（\code{run}）、分析（\code{analyze}、\code{report}）、证据（\code{evidence}）、按证据合并分区（\code{combine}）。\\
+\code{ecq.py} & EC 代理：训练（\code{--build}）、检验（\code{--check}），推断时由 \code{bayes.py --ec} 调用。\\
+\code{check_ccrm.py}、\code{single_run.py} & 逐核判定共振态、单元检验与收敛检验；单参数点的完整输出与作图。\\
+\code{docs/*.py} & 专题检验脚本（收敛、势、EC 可行性 \code{ec5d_probe}、显式 $V_0$ \code{v0_explicit} 等）。\\
+\code{data/252Cf.json} & 实验输入（ENSDF、AME2020）与来源说明。\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+数据流：
+\begin{align*}
+\theta=(R_0,a,\beta_2,\beta_4,R_c)
+&\xrightarrow{\ \text{求根}\ V_0^*(\theta)\ }
+\text{选态（重叠）}\xrightarrow{\ \text{判据}\ }\{\Gamma_\ell\}\\
+&\xrightarrow{\ P_0\ }(\log_{10}T_{1/2},\ \ln\Gamma_\ell/\Gamma_0)
+\xrightarrow{\ \text{似然}\ } \ln p(\theta,P_0\mid D).
+\end{align*}
+
+\subsection{单位与常数}
+长度 fm，能量 MeV，时间 s。$\hbar c=197.3269804$~MeV\,fm，$\hbar=6.582119569\times10^{-22}$~MeV\,s，$e^2/4\pi\varepsilon_0=1.4399764$~MeV\,fm，原子质量单位 $931.49410242$~MeV。约化质量用整数质量数：$\mu=4A_d/(4+A_d)$~u，$c\equiv\hbar^2/2\mu$。
+
+%=====================================================================
+\section{实验输入（\code{data/252Cf.json}）}
+
+\begin{center}
+\small
+\begin{tabular}{lll}
+\toprule
+量 & 值 & 来源 \\
+\midrule
+$Q_\alpha$ & $6.2169469(406)$ MeV & AME2020 \\
+$T_{1/2}$ & $8.3531183(95)\times10^{7}$ s & ENSDF \\
+$\alpha$ 分支比 $B_\alpha$ & $96.898(3)\%$ & ENSDF \\
+子核 ${}^{248}$Cm 能级 $\varepsilon_\ell$ & $0,\ 0.043399,\ 0.1438,\ 0.2989$ MeV（$0^+$–$6^+$） & ENSDF \\
+$I_\ell$（每 100 次衰变） & $81.49(39),\ 14.63(87),\ 0.242(116)$ & ENSDF（Nesaraja 2025）\\
+$6^+$：Ba70 & $I_\alpha=0.0020$（每 100 次 $\alpha$ 衰变，无误差） & 1970Ba18（ENSDF 采用）\\
+$6^+$：Le63 & $0.0074(22)$ & $\gamma$ 强度平衡（1963Le17）\\
+$(\beta_2,\beta_4)$ 名义值 & $(0.235,\ 0.04)$ & Ni–Ren 表 I（非测量）\\
+\bottomrule
+\end{tabular}
+\end{center}
+$8^+$ 分支（约 $6\times10^{-5}\%$）不在四道模型内。现行分析用 $6^+$ 的 Ba70 值并假定 50\% 相对误差。
+
+%=====================================================================
+\section{物理模型}
+
+\subsection{通道与耦合方程}
+母核 $0^+$ 衰变到子核 $K=0$ 基带 $I=0,2,4,6$；总角动量 $J=0$，故 $\ell=I$。径向函数 $u_\ell(r)$ 满足
+\begin{equation}
+\Big[-c\frac{\dd^2}{\dd r^2}+\frac{c\,\ell(\ell+1)}{r^2}+\varepsilon_\ell-E\Big]u_\ell(r)+\sum_{\ell'}V_{\ell\ell'}(r)\,u_{\ell'}(r)=0,
+\qquad V=V_C-V_0\,\mathcal F .
+\label{eq:cc}
+\end{equation}
+
+\subsection{角矩阵}
+通道基中 $Y_{\lambda0}$ 的矩阵（\code{angular_matrix}，40 点 Gauss 积分，精确）：
+\begin{equation}
+(A_\lambda)_{\ell\ell'}=\frac12\sqrt{\frac{(2\ell+1)(2\ell'+1)(2\lambda+1)}{4\pi}}\int_{-1}^{1}P_\ell(x)P_\lambda(x)P_{\ell'}(x)\,\dd x .
+\end{equation}
+
+\subsection{核势：有限位移算符（对 \texorpdfstring{$\beta$}{beta} 全阶）}
+形变 Woods–Saxon $V_N=-V_0\{1+\exp[(r-R_0-R_d\sum_\lambda\beta_\lambda Y_{\lambda0})/a]\}^{-1}$ 在通道基中的矩阵，先把位移算符对角化：
+\begin{equation}
+O=R_d\sum_{\lambda=2,4}\beta_\lambda A_\lambda=U\,\mathrm{diag}(\lambda_s)\,U\T ,
+\qquad
+V_N(r)=-V_0\,\mathcal F(r),\quad
+\mathcal F(r)=U\,\mathrm{diag}\big[f(r-R_0-\lambda_s)\big]U\T ,
+\end{equation}
+$f(x)=1/(1+e^{x/a})$（代码用 \code{expit} 防溢出）。$\lambda_s$ 是体固定系各“取向族”的半径位移。$\mathcal F$ 即 $-\partial V/\partial V_0$（\code{shape}）。
+$R_d=(1+0.39\,I_d)A_d^{1/3}$，$I_d=(A_d-2Z_d)/A_d$。Ni–Ren 几何：$R_0=R_d+1.17$~fm $=8.006$~fm，$a=0.50+0.33\,I_d=0.5745$~fm。
+
+\subsection{库仑势}
+均匀带电球单极项加对 $\beta$ 线性的多极项（$Z_\alpha Z_d e^2\equiv zz$）：
+\begin{align}
+V_C^{(0)}(r)&=\begin{cases}\dfrac{zz}{2R_c}\Big(3-\dfrac{r^2}{R_c^2}\Big), & r<R_c\\[2mm] \dfrac{zz}{r}, & r\ge R_c\end{cases}\\
+V_C^{(\lambda)}(r)&=\frac{3\,zz}{2\lambda+1}\,\beta_\lambda\,A_\lambda\times
+\begin{cases} r^\lambda/R_c^{\lambda+1}, & r<R_c\\ R_c^\lambda/r^{\lambda+1}, & r\ge R_c\end{cases}
+\end{align}
+缺省 $R_c=1.20(4^{1/3}+A_d^{1/3})=9.444$~fm。整个势矩阵写成 $\sum_j g_j(r)M_j$，一次矩阵乘法求出（\code{potential}）。
+
+%=====================================================================
+\section{数值方法（\code{ccrm.solve}）}
+
+\subsection{内区：正则化 Lagrange--Legendre 网格与 Bloch 算符}
+在 $[0,a_m]$（匹配半径 $a_m=r_m=14$~fm）上取 $N=120$ 个 Gauss--Legendre 点 $r_n=a_m x_n$，基函数
+\begin{equation}
+\varphi_n(r)=(-1)^{N+n}\,\frac{r}{a_m x_n}\sqrt{a_m x_n(1-x_n)}\;\frac{P_N(2r/a_m-1)}{r-a_m x_n},
+\qquad \varphi_n(a_m)=\frac{(-1)^{N+n}}{\sqrt{a_m x_n(1-x_n)}} .
+\end{equation}
+$-\dd^2/\dd r^2+\mathcal L(B=0)$ 的矩阵（Descouvemont, CPC 200 (2016) 199；\code{mesh}）：
+\begin{align}
+T_{nm}&=\frac{\varphi_n(a_m)\varphi_m(a_m)}{a_m}\Big[N^2+N+1+\frac{x_n+x_m-2x_nx_m}{(x_n-x_m)^2}-\frac{1}{1-x_n}-\frac{1}{1-x_m}\Big],\quad n\ne m,\\
+T_{nn}&=\frac{\varphi_n(a_m)^2}{a_m}\,\frac{(4N^2+4N+3)x_n(1-x_n)-6x_n+1}{3x_n(1-x_n)} .
+\end{align}
+局域势在 Gauss 近似下只连接同一节点，内区矩阵（维数 $4N=480$；\code{hamiltonian}）
+\begin{equation}
+h_0=\mathbb 1_{\rm ch}\otimes cT+\Big[V(r_n)+\mathrm{diag}\big(\varepsilon_\ell+c\ell(\ell+1)/r_n^2\big)\Big]\delta_{nn'} .
+\end{equation}
+本征矢系数 $\bm c$（欧氏归一）与波函数：$u_\ell(r_n)=c_{\ell n}/\sqrt{a_m w_n}$，$u_\ell(a_m)=\sum_n c_{\ell n}\varphi_n(a_m)$，$\int_0^{a_m}\sum_\ell u_\ell^2\,\dd r=1$。
+
+\subsection{外区：出射库仑波向内传播}
+能量 $E$ 下 $k_\ell=\sqrt{(E-\varepsilon_\ell)/c}$，$\eta_\ell=zz/(2ck_\ell)$。在 $R_{\rm out}=360$~fm 取 4 组独立出射解，第 $j$ 组 $u_{\ell}(R_{\rm out})=\delta_{\ell j}H^+_{\ell}(\eta_\ell,k_\ell R_{\rm out})$，$H^+=G+iF$ 用 DLMF 33.11.1 渐近级数（要求 $k R_{\rm out}\ge2[\eta+\sqrt{\eta^2+\ell(\ell+1)}]$）。
+$Y=[H;H']$ 满足线性方程
+\begin{equation}
+Y'=\begin{pmatrix}0&\mathbb 1\\ K&0\end{pmatrix}Y,\qquad K=\big(V+\mathrm{diag}(\varepsilon_\ell+c\ell(\ell+1)/r^2)-E\big)/c ,
+\end{equation}
+含完整耦合势。固定步长 $\dd r=0.5$~fm 的 8 阶 Runge--Kutta（DOP853 的 Butcher 表）每步等价于乘一个 $8\times8$ 矩阵，所有步的矩阵向量化求出（\code{exterior}）。到达 $a_m$ 后
+\begin{equation}
+B=\mathrm{sym}\,\mathrm{Re}\big[H'(a_m)H(a_m)^{-1}\big] .
+\end{equation}
+这是实能量窄共振近似：边界条件 $u'(a_m)=Bu(a_m)$，求的不是复能量 Gamow 极点。
+
+\subsection{选态与 B 自洽}
+\begin{enumerate}
+\item 第 1 遍：$B=0$，对角化 $h_0$ 求最低 $k_{\max}+1=61$ 个本征对（推断中按参考态重叠选态，见第~\ref{sec:select} 节）。
+\item 之后各遍：在所选态能量 $E$ 处传播外区得 $B$、$H(a_m)$；加 Robin 边界项
+$h_B=h_0-c\,\Phi B\Phi\T$（$\Phi=\mathbb 1_{\rm ch}\otimes\bm\varphi(a_m)$），对 $h_B$ 在 $E$ 处做反幂迭代（一次 LU）；
+新本征值与外区所用能量之差 $<10^{-7}$~MeV 即收敛（通常一遍）。所得本征值就是模型 Q 值 $\Qm$。
+\end{enumerate}
+
+\subsection{宽度与半衰期}
+出射振幅由 $u(a_m)=H(a_m)\bm A$ 求出，外区波函数 $u(r)=H(r)\bm A$。外区范数\[N_{\rm ext}=\sum_\ell\int_{a_m}^{R_{\rm out}}|u_\ell|^2\,\dd r\]用 RK 各级状态做同阶求积。
+\begin{equation}
+\Gamma_\ell=\frac{2c\,k_\ell\,|A_\ell|^2}{1+N_{\rm ext}},\qquad
+\Gamma=\sum_\ell\Gamma_\ell,\qquad
+b_\ell=\frac{\Gamma_\ell}{\Gamma},\qquad
+T_{1/2}=\frac{\hbar\ln2}{P_0\,\Gamma}.
+\end{equation}
+$2ck_\ell|A_\ell|^2=\hbar\cdot(\hbar k_\ell/\mu)|A_\ell|^2$ 即出射流；$P_0$（$=P_\alpha$）为预形成因子。
+
+\subsection{数值参数与收敛}
+\begin{center}
+\begin{tabular}{llll}
+\toprule
+参数 & 缺省 & 作用 & 收敛（相对缺省）\\
+\midrule
+$r_m$ & 14 fm & 匹配半径（在 $R_c$ 外、势垒下） & 12、16 fm：$T_{1/2}$ 变 $\le4.6\times10^{-5}$ \\
+$N$ & 120 & 每道网格点数 & 100、160：同上量级 \\
+$R_{\rm out}$ & 360 fm & 出射波起点 & 600、1000 fm：$6^+$ 分支 $\le2.2\times10^{-3}$ \\
+$\dd r$ & 0.5 fm & 外区 RK 步长 & 0.35、0.7 fm：$T_{1/2}\le1.2\times10^{-6}$ \\
+$k_{\max}$ & 60 & 选态范围（最低 61 个态） & — \\
+etol & $10^{-7}$ MeV & B 自洽容差 & — \\
+\bottomrule
+\end{tabular}
+\end{center}
+单元检验（\code{check_ccrm.py --check}）：渐近 $H^+$ 与 mpmath 相对差 $\le6\times10^{-14}$；外区 $H(a_m)$、$B$ 与自适应 DOP853 相对差 $8\times10^{-8}$、$2\times10^{-9}$；$B=0$ 本征值与打靶法相差 $-2.8\times10^{-6}$~MeV。各种变化下所选态不变。四道截断是建模选择，未做道截断的数值检验。
+
+%=====================================================================
+\section{态的确定：判定、跟踪与判据}\label{sec:select}
+
+\subsection{共振态判定（\code{candidates}，一次性，Ni--Ren 几何）}
+$H(V_0)=h_0(0)-V_0F$ 对 $V_0$ 线性，$F$（各节点上的 $\mathcal F(r_n)$）正定，所以每个本征值 $E_k(V_0)$ 随 $V_0$ 严格递减。$E_k(V_0)=Q$ 化为广义本征问题
+\begin{equation}
+(h_0(0)-Q)\,x=V_0\,F\,x\quad\Longleftrightarrow\quad F\,x=\mu\,W x,\ \ \mu=1/V_0,\ \ W=h_0(0)-Q .
+\end{equation}
+$V_0=0$ 时没有能级低于 $Q$，$W$ 正定（最小本征值 15.7 MeV），只对 $W$ 做 Cholesky 分解；按 Sylvester 惯性定理，降序第 $k+1$ 个 $\mu$ 正是位次 $k$ 的根。最后取 Rayleigh 商 $V_0=x\T Wx/x\T Fx$，与逐位次 Newton 求根相差 $\lesssim2\times10^{-8}$~MeV。这一步只用 $B=0$ 本征值（$r_m=14$~fm 时与 $B\ne0$ 的能量差约 $2\times10^{-8}$~MeV）。
+
+判据（与推断中相同，见下文）下，${}^{252}$Cf 在位次 30–49 的 20 个候选中只有位次 44 通过：$V_0=155.147$~MeV，节点 $[11,10,9,8]$，$w_{G}=0.679$。
+
+\subsection{参考态及其伸缩（\code{Nucleus}、\code{Nucleus.reference}）}
+参考态 $\bm c_{\rm ref}$：Ni--Ren 几何、$V_0=V_0^{\rm ref}=155.147$~MeV 时 $B=0$ 谱的位次 44 本征矢，此后固定。
+$Q$ 固定时 $V_0$ 与 $R_0$ 沿一条脊线相互补偿，态的形状近似随核半径伸缩，所以跟踪时把参考态伸缩到当前 $R_0$：
+\begin{equation}
+u^{\rm ref}_\ell(r)\ \longrightarrow\ u^{\rm ref}_\ell\!\big(r\,R_0^{\rm ref}/R_0\big)\quad(\text{用基函数插值，再归一}).
+\end{equation}
+沿脊线 $R_0=7.0$–$8.4$~fm，伸缩后的重叠 $\ge0.99$（次大 $\le0.07$）；不伸缩时 $R_0$ 变 0.4~fm 重叠就降到 0.66（次大 0.47）。
+
+\subsection{每个参数点上的选态}
+\begin{equation}
+k^*=\arg\max_{0\le k\le 60}\ \big|\langle \bm c_{\rm ref}(R_0)\,|\,\bm x_k\rangle\big| ,
+\end{equation}
+$\bm x_k$ 为 $B=0$ 谱中第 $k$ 个本征矢（位次从 0 起）。这是绝热定义：位次只是输出的标签，选态与调用顺序无关。随后对该态做 B 自洽（上一节）。
+
+\subsection{筛选判据}
+所选态还须满足以下各条，否则该参数点的后验密度为零（\code{bayes.log_prob} 返回 $-\infty$，状态码见表~\ref{tab:status}）。
+
+\paragraph{(1) Wildermuth（泡利）节点条件（\code{wildermuth}）。}
+$G=2n+\ell=22$（$N>126$ 的子核），各道应有 $n_\ell=(G-\ell)/2=[11,10,9,8]$ 个节点。只数核势范围内的节点：
+\begin{equation}
+r<r_\varepsilon=R_0+\lambda_{\max}+a\ln(1/\varepsilon-1),\qquad \varepsilon=1\% ,
+\end{equation}
+即最外取向（$\lambda_{\max}$）的核势降到深度 1\% 处（例如 $R_0=8.33$、$a=0.59$、$\beta_2=0.25$ 时 12.2~fm）；泡利原理只在 $\alpha$ 与核芯重叠、核势不为零处起作用。只检查内区权重 $P_\ell=\sum_n c_{\ell n}^2\ge1\%$ 的道；数节点时忽略幅度小于该道最大值 $10^{-4}$ 的点。$\varepsilon=1\%$ 与 0.1\% 结果相同；截到核表面（$R_0$ 或 $R_0+a$）时判定不再唯一。
+
+\paragraph{(2) $G$ 壳权重 $w_G\ge0.5$。}
+\begin{equation}
+w_G=\sum_\ell\big|\langle \ell,n_\ell\,|\,\psi\rangle\big|^2 ,
+\end{equation}
+$|\ell,n_\ell\rangle$ 为同一 $(V_0,R_0,a)$ 下球形极限（$\beta=0$，只留库仑单极）第 $\ell$ 道对角块的第 $n_\ell$ 个本征矢（Sturm 性质：恰有 $n_\ell$ 个节点；\code{reference}）。$w_G$ 随 $\beta_2$ 增大而减小，在后验中相当于 $\beta_2\lesssim0.30$ 的上限。
+
+\paragraph{(3) 位次分区。}
+后验被一处强能级交叉（$\beta_2\approx0.19$，腰部 $G=22$ 态与 $\lambda\approx+0.34$ 族 $G\approx24$ 态）分成两区，emcee 不能在两区间往返，于是分区采样：区域 I 为位次 $\le42$，区域 II 为位次 43–60。
+
+\paragraph{(4) 可算性与先验。}
+各道开放（$E>\varepsilon_\ell$）、$R_{\rm out}$ 在外转折点外足够远、B 自洽收敛、$V_0^*$ 求根收敛；参数在先验盒内，$V_0^*\in[100,250]$~MeV。
+
+\begin{table}[h]
+\centering
+\caption{\code{log_prob} 的检查顺序与 blobs 中的状态码}\label{tab:status}
+\begin{tabular}{cll}
+\toprule
+状态码 & 含义 & 检查位置 \\
+\midrule
+1 & 参数在先验盒外 & 最先 \\
+2 & 模型不可算（道关闭、外区不可靠、自洽或求根不收敛） & 求 $V_0^*$ 时 \\
+4 & $V_0^*$ 在 $[100,250]$ MeV 外 & 求根之后 \\
+3 & 判据不满足（节点或 $w_G$） & 其次 \\
+5 & 位次不在本区 & 最后 \\
+0 & 正常 & — \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{唯一性：判据本身不够，重叠使之唯一}
+\code{docs/v0_explicit.py} 对每个 $\theta$ 用 \code{candidates} 求出位次 20–60 各自满足 $E_k(V_{0,k})=\Qexp$ 的 $V_{0,k}\in[100,250]$~MeV，再数各选法选中的 $(k,V_{0,k})$ 组数：
+\begin{center}
+\small
+\begin{tabular}{llll}
+\toprule
+选法 & 后验 I（100 点） & 后验 II（100 点） & 先验（150 点）\\
+\midrule
+只用判据 & 2 组 98\% & 2 组 17\%，$\ge$3 组 83\% & 0/1/2/$\ge$3 组：33/30/22/15\% \\
+先取重叠、再查判据（现行） & 唯一 100\% & 唯一 100\% & 0/1 组：73/27\% \\
+先按判据筛、再取重叠 & 唯一 100\% & 唯一 100\% & 0/1/2 组：43/55/1\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+固定 $\theta$ 沿 $V_0$ 扫描时，选中态的能量单调下降（斜率 $\partial E/\partial V_0\approx-0.73$），只在 $V_0^*$ 处穿过 $\Qexp$。现行顺序在先验上从不给出两组，故保留。
+
+%=====================================================================
+\section{\texorpdfstring{$V_0$}{V0} 的求根（\code{qforward.at_Q}）}
+
+\subsection{Newton 迭代}
+对每个 $\theta$ 解 $\Qm(V_0;\theta)=\Qexp$：
+\begin{equation}
+V_0\ \leftarrow\ V_0+\frac{\Qexp-\Qm(V_0)}{\partial E/\partial V_0},
+\end{equation}
+每次迭代是一次完整的 \code{predict}（选态、外区、B 自洽、宽度、$G$ 壳投影）。$|\Qm-\Qexp|<10^{-5}$~MeV 时停止，再外推一步，$V_0^*$ 的误差约 曲率$\times\Delta V_0^2\lesssim10^{-12}$~MeV；最多 8 次。后验中平均约 2.07 次（2 次占 93\%）。
+
+\subsection{Hellmann--Feynman 斜率}
+$H$ 对 $V_0$ 线性，$-\partial H/\partial V_0=F$，故
+\begin{equation}
+\frac{\partial E}{\partial V_0}=-\bm c\T F\bm c=-\langle\psi|\mathcal F|\psi\rangle\in(-1,0),
+\end{equation}
+$\bm c$ 为 B 自洽后的内区系数（欧氏归一）。$|\partial E/\partial V_0|$ 是态在核势内的“权重”（后验中约 0.72–0.77）。对其余参数 $\partial E/\partial p=\bm c\T(\partial V/\partial p)\bm c$，$\partial V/\partial p$ 只对节点上的局域势矩阵做中心差分（步长 $R_0$、$R_c$：$10^{-4}$；$a$、$\beta$：$10^{-5}$），与对 \code{predict} 的中心差分相对差 $\le10^{-7}$。
+
+\subsection{初值外推}
+每个进程缓存已算点 $(\theta_j,V_0^*(\theta_j),\nabla_\theta V_0^*)$，其中
+\begin{equation}
+\frac{\partial V_0^*}{\partial p}=-\frac{\partial E/\partial p}{\partial E/\partial V_0}.
+\end{equation}
+取以先验宽度归一的距离最近的缓存点线性外推作初值；失败时改用参考点外推。缓存上限 4000 点（保留参考点，满时丢掉最早的 1000 个）。
+
+\subsection{等价的 Sturm 写法}
+$E$ 固定为 $\Qexp$ 时，$V_0^*$ 也是 $(W_B-V_0F)x=0$ 的根，$W_B=W-c\Phi B\Phi\T$。它与 Newton 根相差 $3\times10^{-13}$~MeV，是 EC 代理的出发点（第~\ref{sec:ec} 节）。
+
+%=====================================================================
+\section{贝叶斯推断（\code{bayes.py}）}
+
+\subsection{参数与先验}
+参数向量 $(V_0,R_0,a,\beta_2,\beta_4,R_c,P_0)$，采样坐标 $x=(R_0,a,\beta_2,\beta_4,R_c,u)$，$u=\log_{10}P_0$。现行设定（标签 \code{gp_*}）：
+\begin{center}
+\small
+\begin{tabular}{llllll}
+\toprule
+参数 & 先验 & 中心 $\mu$ & 宽度 $\sigma$ & 截断范围 & 依据 \\
+\midrule
+$V_0$ & 在 $V_0^*$ 处均匀 & — & — & $[100,250]$ MeV & 由 $Q$ 定出 \\
+$R_0$ & 截断高斯 & 8.006 fm & 0.40 fm & $[6.806,9.206]$ & Ni--Ren 式 (5)(6a)；$\sigma$ 自定 \\
+$a$ & 截断高斯 & 0.5745 fm & 0.10 fm & $[0.2745,0.8745]$ & Ni--Ren 式 (6b)；$\sigma$ 自定 \\
+$R_c$ & 截断高斯 & 9.4442 fm & 0.50 fm & $[7.944,10.944]$ & 代码缺省；$\sigma$ 自定 \\
+$\beta_2$ & 均匀 & — & — & $[0.10,0.35]$ & 推断目标 \\
+$\beta_4$ & 均匀 & — & — & $[-0.20,0.15]$ & 推断目标 \\
+$u=\log_{10}P_0$ & 均匀 & — & — & $[-2,0]$ & $P_0\le1$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+截断高斯在截断范围内归一。另乘指示函数：判据满足、位次在本区、模型可算（第~\ref{sec:select} 节）。
+
+\subsection{似然}
+数据向量（\code{observed}）
+\begin{equation}
+\bm y=\Big(\log_{10}\frac{T_{1/2}}{B_\alpha},\ \ln\frac{I_2}{I_0},\ \ln\frac{I_4}{I_0},\ \ln\frac{I_6}{I_0}\Big),
+\end{equation}
+实验协方差按一阶误差传递：
+\begin{equation}
+C^{\rm exp}_{00}=\frac{(\sigma_T/T)^2+(\sigma_B/B)^2}{(\ln10)^2},\qquad
+C^{\rm exp}_{\ell\ell'}=\delta_{\ell\ell'}\Big(\frac{\sigma_\ell}{I_\ell}\Big)^2+\Big(\frac{\sigma_0}{I_0}\Big)^2\ \ (\ell,\ell'\ge2),
+\end{equation}
+后者的相关来自共同分母 $I_0$；$6^+$ 用 Ba70 值（每 100 次 $\alpha$ 衰变的 0.0020 乘 $B_\alpha$）及假定的 50\% 相对误差。模型值
+\begin{equation}
+\bm y^{\rm mod}=\Big(\log_{10}\frac{\hbar\ln2}{P_0\,\Gamma},\ \ln\frac{\Gamma_2}{\Gamma_0},\ \ln\frac{\Gamma_4}{\Gamma_0},\ \ln\frac{\Gamma_6}{\Gamma_0}\Big),
+\end{equation}
+全部在 $E=\Qexp$（即 $V_0=V_0^*$）处计算。总协方差 $C=C^{\rm exp}+\mathrm{diag}(\sigma_T^2,\sigma_b^2,\sigma_b^2,\sigma_b^2)$，模型偏差 $\sigma_T=0.1$~dex、$\sigma_b=0.1$（固定，不边缘化；敏感性用重加权）。
+\[
+\ln L_{T,b}=-\tfrac12\,\bm r\T C^{-1}\bm r,\qquad \bm r=\bm y^{\rm mod}-\bm y .
+\]
+$Q$ 的似然为 $L_Q=\mathcal N(\Qm;\Qexp,\sQ^2)$，$\sQ=4.06\times10^{-5}$~MeV。
+
+\subsection{\texorpdfstring{$V_0$}{V0} 的解析边缘化}
+完整后验
+\begin{equation}
+p(\theta,u,V_0\mid D)\propto\pi(\theta)\,\pi(u)\,\pi(V_0)\,L_{T,b}(\theta,u,V_0)\,
+\frac{1}{\sqrt{2\pi}\sQ}\exp\!\Big[-\frac{(\Qm(V_0;\theta)-\Qexp)^2}{2\sQ^2}\Big].
+\end{equation}
+固定 $\theta$，在根附近 $\Qm\approx\Qexp+E'(V_0-V_0^*)$，$E'=\partial E/\partial V_0$，所以 $Q$ 项是 $V_0$ 的高斯，中心 $V_0^*(\theta)$，宽
+\begin{equation}
+\sigma_V=\sQ/|E'|\approx5.6\times10^{-5}\ \text{MeV}.
+\end{equation}
+在这样窄的范围内 $\pi(V_0)$（均匀）与 $L_{T,b}$ 不变，积分得
+\begin{equation}
+p(\theta,u\mid D)\propto\pi(\theta)\,\pi(u)\,\pi(V_0^*)\,L_{T,b}\big(\theta,u,V_0^*(\theta)\big)\,\Big|\frac{\partial E}{\partial V_0}\Big|^{-1}_{V_0^*} .
+\label{eq:marg}
+\end{equation}
+即 $\sQ\to0$ 时 $\int\delta(\Qm(V_0)-\Qexp)\,\dd V_0=1/|E'|$。代码（\code{log_prob}）返回
+\[
+\ln p=-\tfrac12\bm r\T C^{-1}\bm r-\ln|E'|-\tfrac12\sum_{k\in\{R_0,a,R_c\}}\Big(\frac{\theta_k-\mu_k}{\sigma_k}\Big)^2+\text{常数}.
+\]
+联合后验 $p(\theta,u,V_0)=p(\theta,u)\,p(V_0\mid\theta)$，$p(V_0\mid\theta)=\mathcal N(V_0^*(\theta),\sigma_V^2)$；$\sigma_V$ 比 $V_0^*$ 的后验散布（约 8 MeV）小 $10^5$ 倍，所以链中记 $V_0^*(\theta)$ 作为 $V_0$ 的样本。
+
+\paragraph{数值核对（\code{docs/v0_explicit.py}）。}
+在 6 个后验点上把显式写法沿 $V_0$ 在 $\pm6\sigma_V$ 内数值积分，$\ln\!\int p\,\dd V_0-\ln p_{\rm 缺省}-\ln(\sqrt{2\pi}\sQ)$ 在 $-2.0\times10^{-6}$ 到 $+3\times10^{-7}$ 之间：两种写法是同一个后验。
+
+\subsection{显式 \texorpdfstring{$V_0$}{V0} 写法（\code{--v0 sample}）及其采样困难}
+把 $V_0$ 当采样参数（先验 $U[100,250]$），每个点上对角化、按重叠选态、查判据，$Q$ 项 $-(\Qm-\Qexp)^2/2(\sQ^2+\sigma_{Q,\rm disc}^2)$ 进似然（\code{--sigq} 给 $\sigma_{Q,\rm disc}$，缺省 0），不乘 $|E'|^{-1}$，不求证据。
+$\sigma_{Q,\rm disc}=0$ 时后验在 7 维空间里集中在曲面 $V_0=V_0^*(\theta)$ 附近一层厚 $\sigma_V$ 的薄片上。区域 II 后验上：
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+量 & 值 \\
+\midrule
+厚度 $\sigma_V$ & $5.6\times10^{-5}$ MeV \\
+$V_0^*$ 的散布 & 标准差 8.0 MeV，95\% 区间 136.6–167.5 MeV \\
+偏离平面（$V_0^*$ 对 $\theta$ 线性拟合的残差） & 0.45 MeV $\approx8\times10^{3}\,\sigma_V$ \\
+偏离二次曲面 & 0.026 MeV $\approx460\,\sigma_V$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+emcee 的采样步仿射不变，平的薄片再薄也不碍事；碍事的是弯曲。stretch 与 DE 的提议点是 walker 位置的直线组合，在弯曲薄片上落到片外：
+\begin{center}
+\begin{tabular}{lcccc}
+\toprule
+采样步 & 提议点离片（中位数） & 落在 $3\sigma_V$ 内 & 接受概率：显式 & 接受概率：积掉 \\
+\midrule
+stretch & 0.075 MeV $\approx1.3\times10^3\sigma_V$ & 0.7\% & 0.0009 & 0.46 \\
+DE & 0.25 MeV $\approx4.4\times10^3\sigma_V$ & 0 & 0 & 0.31 \\
+\bottomrule
+\end{tabular}
+\end{center}
+实际跑 400 步：显式 DE 接受率 0，stretch 0.009，walker 只移动后验宽度的 0.005–0.08；缺省写法接受率 0.29，移动 3.9–5.1 个后验宽度。所以正式分析用式~(\ref{eq:marg})；显式写法保留作检验。给 $Q$ 加 0.1–1 MeV 的模型偏差时链能动，但宽度与 $T_{1/2}$ 会在偏离 $\Qexp$ 的能量上计算，属于另一个模型。
+
+\subsection{采样设置}
+\begin{itemize}
+\item emcee 仿射不变系综，walker 数 $=2\times$维数（6 维 $\to$ 12）；采样步 DE（DEMove 0.8 + DESnookerMove 0.2）。
+\item 初始位置取自上一套链中落在本区与新先验内的样本（重新计算 $\ln p$）；不够时从先验抽取，只保留可算、满足判据、在本区的点。
+\item 多进程（spawn），每进程 BLAS 单线程；每 50 步写检查点 \code{results/<核素>_bayes_<标签>.npz}（chain、lnp、blobs、acceptance、meta）。
+\item 丢前 1/3 作 burn-in；收敛要求 步数$/\tau\ge50$、split-$\hat R\le1.03$。
+\item 续跑（\code{--resume}）的设定一律取自旧链。
+\end{itemize}
+
+\subsection{分区证据与合并}
+各区证据 $Z_k=\int\pi L\,\dd\theta$（完整归一：先验密度按整个先验盒计，似然含高斯归一，判据不满足或位次不在本区记 $L=0$），用重要性抽样：
+\begin{equation}
+\hat Z=\frac1M\sum_{i=1}^{M}\frac{\pi(x_i)L(x_i)}{q(x_i)},\qquad x_i\sim q=t_{\nu=4}(\hat\mu,s^2\hat\Sigma),\ s\in\{1,1.5\},
+\end{equation}
+$\hat\mu,\hat\Sigma$ 取本区后验样本的均值与协方差；两种尺度一致才可信。$\ln p$ 中略去的常数\[c_0=\sum_k\ln\pi_k(\text{中心})-\tfrac12\ln\det(2\pi C)\]补回（均匀为 $-\ln$宽度，截断高斯为其在 $\mu$ 处的对数密度；$V_0$ 的 $1/150$ 也在其中）。合并时权重 $w_k=Z_k/\sum_jZ_j$，按权重从各区样本有放回抽取（\code{combine}）。
+
+\subsection{分析输出（\code{report}）}
+中位数与 68\%/95\% 区间、后验收缩 $1-\sigma^2_{\rm post}/\sigma^2_{\rm prior}$、相关矩阵、先验归一坐标中后验协方差的本征方向（僵硬/松弛）、高斯近似的信息增益（KL）、最小与中位 $\chi^2$、后验预测分支比（含 $6^+$）、位次分布、自相关时间；图为角图（第一列为 $V_0^*$）与后验预测。
+
+%=====================================================================
+\section{特征向量延拓（EC）代理（\code{ecq.py}）}\label{sec:ec}
+
+\subsection{思路}
+推断中每个 $\theta$ 要 2 次完整前向（约 0.13 s）。$E$ 固定为 $\Qexp$ 时 $V_0^*$ 是 Sturm 问题
+\begin{equation}
+(W_B-V_0F)\,x=0,\qquad W=h_0(V_0{=}0)-\Qexp,\ \ W_B=W-c\,\Phi B\Phi\T ,
+\end{equation}
+的根，与 Newton 根相同。EC 把它投影到由训练快照张成的小子空间上求解。
+
+\subsection{训练（\code{Emulator.build}，\code{snapshot}）}
+\begin{enumerate}
+\item 训练点：本区后验中随机取 80 个 $\theta$。
+\item 每个训练点：在 $B=0$ 的 Sturm 谱（位次 30–56）中按重叠选态；以其 $V_0$ 在 $E=\Qexp$ 处求外区 $B$；在含 $B$ 的 Sturm 谱中于相邻五态内重新按重叠选态，取该态与上下相邻共三个态。
+\item 所有快照拼成矩阵做 SVD，奇异值 $>10^{-10}\sigma_{\max}$ 的左奇异向量组成正交基 $X$（维数约 171）。
+\item 辅助拟合：$V_0^*(\theta)$ 的二次多项式（外区核势尾的初值）；参考态在 $X$ 上的投影 $X\T\bm c_{\rm ref}(R_0)$ 对 $R_0$ 作 40 次 Chebyshev 插值；外区见下。
+\end{enumerate}
+
+\subsection{求值（\code{Emulator._ec}）}
+\begin{enumerate}
+\item \textbf{缩减问题：}动能与 Bloch 项预先投影，局域势逐节点投影（批量矩阵乘法），$B$ 项是秩 4 的修正：
+\begin{equation}
+(X\T FX)\,y=\mu\,(X\T W_BX)\,y,\qquad V_0^*=1/\mu_j ,
+\end{equation}
+$j$ 为与投影参考态重叠最大者。
+\item \textbf{外区：}$r\ge R_1=24$~fm 只有库仑势（核势尾 $\lesssim10^{-3}$~MeV），且只依赖 $c_\lambda=\beta_\lambda R_c^\lambda$；$R_{\rm out}\to R_1$ 的解对 $(c_2,c_4)$ 作 12 次二维 Chebyshev 插值。$R_1\to r_m$ 含核势尾，按 $\theta$ 精确传播（同一网格与 RK 表）；核势尾所用 $V_0$ 取二次拟合值，与求得的 $V_0^*$ 差 $>1$~MeV 时重算。
+\item \textbf{宽度（积分读出）：}内区方程（$B=0$ Bloch 形式）$Wx-V_0Fx=c\,\Phi\,u'(a_m)$，故 $x=W^{-1}(V_0Fx+c\Phi u')$；令 $G=W^{-1}\Phi$（Cholesky，精确），$\mathcal R=\Phi\T G$，并用 $u(a_m)=H\bm A$、$u'(a_m)=H'\bm A$：
+\begin{equation}
+H\bm A=V_0\,G\T Fx+c\,\mathcal R\,H'\bm A\ \Longrightarrow\
+\bm A=-V_0\,\Omega^{-1}G\T Fx,\qquad \Omega=c\,\mathcal R H'-H .
+\end{equation}
+这一读出对近似本征矢稳定。$\Gamma_\ell=2ck_\ell|A_\ell|^2$（略去 $N_{\rm ext}\approx5\times10^{-10}$）。
+\item \textbf{位次：}$h_0(V_0^*)-\sigma$ 的负本征值个数（LDL$\T$ 惯性，精确），$\sigma=\Qexp+c\,u(a_m)\T Bu(a_m)-10^{-5}$ 为跟踪态的 $B=0$ 能量（Rayleigh 商）。
+\item \textbf{判据：}核势范围内节点与 $w_G$ 都精确计算（球形 $G$ 壳态只建 4 个 $N\times N$ 对角块）。$\partial E/\partial V_0=-x\T Fx$。
+\item \textbf{安全网：}全空间相对残差 $\|(W_B-V_0^*F)x\|/\|V_0^*Fx\|>3\times10^{-5}$，或 $(c_2,c_4)$ 出了插值盒，就以 EC 的 $V_0^*$ 为初值退回精确 \code{at_Q}。blobs 的 \code{nit}$=0$ 表示用了代理。
+\end{enumerate}
+
+\subsection{检验与性能}
+\begin{itemize}
+\item 可行性（\code{docs/ec5d_probe.py}）：误差随训练点数指数下降；$n=80$ 时 $V_0^*$ 误差 $6\times10^{-12}$~MeV、$\log_{10}\Gamma$ $2\times10^{-7}$，基维数在 $n\approx80$ 后饱和于约 180。
+\item \code{ecq.py --check}：每区 200 个留出的后验点，位次与判据 100\% 一致，残差全部低于阈值，最大误差 $V_0^*$ $7\times10^{-11}$~MeV、$\log_{10}\Gamma$ $10^{-6}$、$\ln\Gamma_6/\Gamma_0$ $8\times10^{-6}$；每区 50 个先验点结论与精确模型一致。
+\item 区域 II 证据：同一组 16000 个点上 EC 与精确 $\ln Z$ 相差 $-1.1\times10^{-5}$、$-1.6\times10^{-6}$。
+\item 速度：单线程每点 11 ms（精确 \code{at_Q} 62–64 ms）；生产链每步 0.1 s（精确 0.55 s）。
+\item EC 链 \code{ecgp_*} 与精确链 \code{gp_*}：各参数中位数之差 $\le0.07$ 个后验标准差，区域权重 0.130/0.870 对 0.134/0.866，均在蒙特卡罗误差内；无一次退回精确计算。
+\item 适用范围：代理由某一套先验与数据下的后验训练；先验、数据改变时应重训（每区约 20 s）并 \code{--check}。
+\end{itemize}
+
+%=====================================================================
+\section{输出}
+
+\subsection{单次预测（\code{qforward.Pred}）}
+$\Qm$、$\Gamma_\ell$（$\ell=0,2,4,6$，不含 $P_0$）、所用参数、诊断 \code{info}（位次、重叠与次大重叠、核势范围内及全盒节点、$w_{\ell0}$、$w_G$、判据、能级间距、自洽遍数、$N_{\rm ext}$、$\partial E/\partial V_0$、$\partial E/\partial p$）。派生：\code{half_life(P)}、\code{branches()}、\code{y(P)}。
+
+\subsection{链中每个样本的 blobs}
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+字段 & 含义 \\
+\midrule
+\code{V0} & $V_0^*(\theta)$（显式写法下为采样的 $V_0$）\\
+\code{Q} & $\Qm$（缺省写法下等于 $\Qexp$）\\
+\code{logT1} & $\log_{10}T_{1/2}(P_0=1)$ \\
+\code{b0}–\code{b6} & 分支比 $b_\ell$ \\
+\code{dEdV0} & $\partial E/\partial V_0$ \\
+\code{rank}、\code{w_G}、\code{overlap} & 位次、$G$ 壳权重、与参考态的重叠 \\
+\code{nit} & Newton 次数（0：EC 代理）\\
+\code{status} & 状态码（表~\ref{tab:status}）\\
+\bottomrule
+\end{tabular}
+\end{center}
+各道宽度可精确还原：$\Gamma=\hbar\ln2/T_{1/2}(P_0{=}1)$，$\Gamma_\ell=b_\ell\Gamma$。
+
+\subsection{常用命令}
+\begin{verbatim}
+python3 bayes.py --free R0 a beta2 beta4 Rc --six Ba70 0.5 --ranks 43 60 \
+    --moves de --gauss R0 8.006 0.40 --gauss a 0.5745 0.10 \
+    --gauss Rc 9.4442 0.50 --prior beta4 -0.2 0.15 --tag gp_II --nsteps 15000 \
+    --seed 52 --init results/252Cf_bayes_b4w_II.npz
+python3 bayes.py --analyze  results/252Cf_bayes_gp_II.npz
+python3 bayes.py --evidence results/252Cf_bayes_gp_II.npz --nis 8000
+python3 bayes.py --combine  results/252Cf_bayes_gp_I.npz \
+                            results/252Cf_bayes_gp_II.npz --tag gp_I_II
+python3 ecq.py --build results/252Cf_bayes_gp_II.npz --ntrain 80 --seed 11
+python3 ecq.py --check results/252Cf_ec_gp_II.npz --ntest 200 --nprior 50
+python3 bayes.py ... --ec results/252Cf_ec_gp_II.npz     # 其余参数同精确链
+python3 docs/v0_explicit.py                              # 显式 V0 的检验
+\end{verbatim}
+区域 I 用 \code{--ranks 0 42}。\code{results/} 不入库，可由上述命令重新生成。
+
+%=====================================================================
+\section{\texorpdfstring{${}^{252}$Cf}{252Cf} 的现行结果（\code{gp_*}）}
+
+12 walker $\times$ 15000 步/区；丢前 1/3 后 步数$/\tau$：区域 I 285–378，区域 II 273–411；split-$\hat R\le1.006$；接受率 0.28、0.29。证据 $\ln Z_{\rm I}=-11.744\pm0.016$，$\ln Z_{\rm II}=-9.877\pm0.027$，区域权重 I/II $=0.134/0.866$。
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+量（中位数 [68\%]） & 区域 I & 区域 II \\
+\midrule
+$\beta_2$ & 0.161 [0.146, 0.174] & 0.187 [0.170, 0.204] \\
+$\beta_4$ & 0.062 [0.056, 0.066] & $-0.041$ [$-0.053$, $-0.030$] \\
+$R_0$ (fm) & 8.11 [7.83, 8.42] & 8.12 [7.86, 8.41] \\
+$a$ (fm) & 0.590 [0.507, 0.672] & 0.600 [0.524, 0.679] \\
+$R_c$ (fm) & 9.44 [8.99, 9.91] & 9.58 [9.16, 10.00] \\
+$\log_{10}P_0$ & $-0.75$ [$-1.33$, $-0.28$] & $-0.62$ [$-1.15$, $-0.21$] \\
+$b_4$ / $b_6$ (\%) & 0.462 / 0.0013 & 0.190 / 0.0027 \\
+$\chi^2_{\min}$ & 1.96 & 0.10 \\
+\bottomrule
+\end{tabular}
+\end{center}
+合并后 $\beta_4=-0.039\,[-0.052,-0.018]$。$P_0$ 的后验实为 $R_0$、$a$ 先验经寿命映射后的像（$\log_{10}P_0\approx\log_{10}[T_{1/2}^{\rm mod}(P_0{=}1)/T_{1/2}^{\rm exp}]$，相关 0.98），不是数据对 $P_0$ 的独立测定。把 $R_0$、$a$、$R_c$ 的 $\sigma$ 分别减半（重加权）时，两区 $\beta_4$ 中位数移动 $\le0.0007$。
+
+%=====================================================================
+\section{建模选择与局限}
+\begin{itemize}
+\item 只判定了 ${}^{252}$Cf；其他核需逐个判定，位次可能不同。
+\item 判据“Wildermuth 节点（核势范围内，$\varepsilon=1\%$）+ $w_G\ge0.5$”是建模假设；截到核表面时判定不唯一。$w_G$ 随形变减小，相当于 $\beta_2\lesssim0.30$ 的上限。
+\item 四道（$0^+$–$6^+$）截断是建模选择；加道会改变位次编号（分区 42|43），须靠重叠重新对应。
+\item 能级交叉是多峰的根源，现做法为保持本征态（绝热）定义并分区求证据；交叉带的处理（模型偏差、B(E2) 约束、透热模型）尚未比较。
+\item 证据用重要性抽样，依赖本区后验近似单峰；判据不满足的点按 $L=0$ 计入。
+\item 超参数（$\sigma_T$、$\sigma_b$、$6^+$ 的 50\% 误差、先验 $\sigma$）固定，敏感性用重加权检查，没有边缘化。
+\item $\beta_2,\beta_4$ 的名义值取自 Ni--Ren 表 I，非测量值。
+\end{itemize}
+
+\section*{参考与来源}
+\begin{itemize}
+\item D. Ni and Z. Ren, Phys. Rev. C \textbf{81}, 064318 (2010)：模型，Wildermuth 条件见其式 (11)。
+\item P. Descouvemont, Comput. Phys. Commun. \textbf{200}, 199 (2016)：Lagrange 网格与 R 矩阵。
+\item DLMF 33.11.1：出射库仑波渐近级数。DOP853（\code{scipy.integrate}）：Butcher 表。
+\item emcee（Foreman-Mackey et al.）：仿射不变系综采样，DE 与 DE-snooker 采样步。
+\item 实验数据：ENSDF（IAEA LiveChart、NuDat3），AME2020；详见 \code{data/252Cf.json}。
+\item 推导细节与问答：\code{docs/ccrm_formulas.md}、\code{docs/questions_and_answers.md}；完整记录见 \code{README.md}。
+\end{itemize}
+
+\end{document}

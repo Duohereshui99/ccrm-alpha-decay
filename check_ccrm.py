@@ -7,8 +7,9 @@
 <核素>_wavefunctions.csv（波函数数值表）、<核素>_wavefunction.png（波函数分区总览图）及 8 张子图单图。
 1. 单元（--check；各用另一种算法独立核对）：渐近出射库仑波 vs mpmath；外区 H(a)、B vs 自适应 DOP853 直接积分；
    内区 B=0 本征值 vs 打靶法；判定用的 V0（广义本征法）处直接对角化，E_k 应等于 Q_exp。
-2. 判定：Ni–Ren 几何下逐个位次求 V0 使 E_k = Q_exp，列出各道节点数和 Wildermuth 权重；取各道节点数
-   满足 n_ℓ = (G-ℓ)/2 且 G 壳总权重 ≥ 0.5 的态（README「共振态判定」）。各候选的观测量只作展示。
+2. 判定：Ni–Ren 几何下逐个位次求 V0 使 E_k = Q_exp，列出各道节点数和 Wildermuth 权重；取权重 ≥ 1% 的各道在
+   核势范围内（ccrm.r_vanish）的节点数满足 n_ℓ = (G-ℓ)/2、且 G 壳总权重 ≥ 0.5 的态（README「共振态判定」）。
+   各候选的观测量只作展示。
    判据没有给出唯一态时停止；人工判断后用 --rank 指定位次。
 3. 结果：所选态的 Q、总 α 半衰期，以及各道（分支）的运动学量、内区概率、出射振幅、Γ_ℓ、分支比和
    分半衰期，与实验值对照（缺失的实验值记为 —；实验值不参与判定）。
@@ -45,7 +46,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault("MPLCONFIGDIR", str(HERE / ".mpl-cache"))           # matplotlib 缓存放在本目录
-from ccrm import Numerics, Potential, System, candidates, coulomb_h, exterior, hamiltonian, potential, solve  # noqa: E402
+from ccrm import Numerics, Potential, System, candidates, coulomb_h, exterior, hamiltonian, potential, solve, wildermuth  # noqa: E402
 
 def parse_args(argv=None):
     """命令行参数：核素名（默认 252Cf）、人工指定的位次、候选位次范围。"""
@@ -162,9 +163,11 @@ def identify():
     """逐个位次调到 Q_exp，标出满足判据的态；附各候选的观测量（只作展示）。"""
     rows = candidates(SYS, GEOM.R0, GEOM.a, Q_EXP, ranks=range(ARGS.ranks[0], ARGS.ranks[1] + 1))
     for r in rows:
-        r["passes_rule"] = r["nodes"] == WILDERMUTH and r["w_G"] >= 0.5
-        r.update({k: v for k, v in summary(solve(SYS, Potential(r["V0"], GEOM.R0, GEOM.a), r["rank"])).items()
-                  if k in ("T_half_P039", "branches", "P_eff")})
+        p = Potential(r["V0"], GEOM.R0, GEOM.a)
+        res = solve(SYS, p, r["rank"])
+        r["nodes_in"], ok = wildermuth(SYS, p, res.c, Numerics())   # 核势范围内的节点（判据用）；r["nodes"] 为全盒计数
+        r["passes_rule"] = ok and r["w_G"] >= 0.5
+        r.update({k: v for k, v in summary(res).items() if k in ("T_half_P039", "branches", "P_eff")})
     return rows
 
 
@@ -475,10 +478,10 @@ def main():
             print("== 单元检验（另一种算法独立核对：库仑波与外区为最大相对差，内区与判定为能量差 (MeV)）" + clock.lap("单元检验"))
             print(json.dumps(out["unit"], indent=1), flush=True)
         out["candidates"] = rows = identify()
-        print("== 候选（每个位次调 V0 使 E = Q_exp）：位次  V0  各道节点  w_l0n11  w_G22  判据  T½(P=0.39)  分支比"
+        print("== 候选（每个位次调 V0 使 E = Q_exp）：位次  V0  各道节点（全盒 / 核势范围内）  w_l0n11  w_G22  判据  T½(P=0.39)  分支比"
               + clock.lap("判定"))
         for r in rows:
-            print(f"  {r['rank']:3d} {r['V0']:8.3f} {r['nodes']} {r['w_l0']:.3f} {r['w_G']:.3f} {'选中' if r['passes_rule'] else '  - '} "
+            print(f"  {r['rank']:3d} {r['V0']:8.3f} {r['nodes']} / {r['nodes_in']} {r['w_l0']:.3f} {r['w_G']:.3f} {'选中' if r['passes_rule'] else '  - '} "
                   f"{r['T_half_P039']:.3e} {np.round(r['branches'], 4).tolist()}", flush=True)
         chosen = [r for r in rows if r["passes_rule"]]
         if ARGS.rank is not None:                                        # 人工指定位次，覆盖判据

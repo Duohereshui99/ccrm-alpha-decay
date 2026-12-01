@@ -5,24 +5,77 @@
  "parent_jp": "0+",
  "daughter": "248Cm",
  "Q_alpha_MeV": 6.2169469,
- "Q_alpha_unc_MeV": 0.0000406,
+ "Q_alpha_unc_MeV": 4.06e-05,
  "half_life_s": 83531183.05,
  "half_life_unc_s": 94670.78,
  "alpha_branch_percent": 96.898,
  "alpha_branch_unc_percent": 0.003,
  "levels": [
-  {"jp": "0+", "E_MeV": 0.0, "unc_MeV": 0.0},
-  {"jp": "2+", "E_MeV": 0.043399, "unc_MeV": 0.000025},
-  {"jp": "4+", "E_MeV": 0.1438, "unc_MeV": 0.0002},
-  {"jp": "6+", "E_MeV": 0.2989, "unc_MeV": 0.00029}
+  {
+   "jp": "0+",
+   "E_MeV": 0.0,
+   "unc_MeV": 0.0
+  },
+  {
+   "jp": "2+",
+   "E_MeV": 0.043399,
+   "unc_MeV": 2.5e-05
+  },
+  {
+   "jp": "4+",
+   "E_MeV": 0.1438,
+   "unc_MeV": 0.0002
+  },
+  {
+   "jp": "6+",
+   "E_MeV": 0.2989,
+   "unc_MeV": 0.00029
+  }
  ],
- "alpha_intensity_per_100_decays": [81.491218, 14.631598, 0.242245, 0.00193796],
- "alpha_intensity_unc": [0.38760021, 0.87208212, 0.11627760, null],
- "beta": [0.235, 0.040],
+ "alpha_intensity_per_100_decays": [
+  81.491218,
+  14.631598,
+  0.242245,
+  0.00193796
+ ],
+ "alpha_intensity_unc": [
+  0.38760021,
+  0.87208212,
+  0.1162776,
+  null
+ ],
+ "beta": [
+  0.235,
+  0.04
+ ],
  "sources": {
   "ensdf": "ENSDF through the IAEA LiveChart API (https://www-nds.iaea.org/relnsd/v1/), extracted 2026-11-03; raw responses in ensdf_*.csv. 248Cm levels and 252Cf alpha radiations: evaluator C.D. Nesaraja, cut-off 30-Jun-2024. 252Cf ground state (half-life, decay branches): Mattera, Zhu, Hayes, McCutchan, cut-off 1-Jan-2021.",
   "Q_alpha": "AME2020 (LiveChart field qa). Same value from the knowledge-base mass table atomicmass,ame2020.txt: 76034.610 - 67392.748 - 2424.916 keV.",
   "beta": "Input of Ni & Ren 2010 Table I (data/cases.json); a model input, not a measurement."
  },
- "notes": "Alpha intensities are per 100 decays of 252Cf. Branching ratios compared with the model are normalized to the sum of the four channels. The API gives an unusable 6+ intensity uncertainty (6e-8), so it is left null; the 8+ branch (6e-5 %) is outside the four-channel model."
+ "notes": "Alpha intensities are per 100 decays of 252Cf. Branching ratios compared with the model are normalized to the sum of the four channels. The API gives an unusable 6+ intensity uncertainty (6e-8), so it is left null; the 8+ branch (6e-5 %) is outside the four-channel model.",
+ "intensity_sources": {
+  "dataset": "ENSDF 248Cm '252CF A DECAY' (C.D. Nesaraja, NDS 204, 374 (2025), cut-off 30-Jun-2024), read 2026-11-26 from https://www.nndc.bnl.gov/nudat3/getdecaydataset.jsp?nucleus=248CM&dsid=252cf%20a%20decay. ENSDF I_alpha is per 100 alpha decays; alpha_intensity_per_100_decays = I_alpha x 0.96898.",
+  "0+": "84.1(4) from 1976BaZZ; others 84.0 (1970Ba18), 84.5 (1955As42)",
+  "2+": "15.1(9) from intensity balance at the 43 keV level (I_gamma 1971Wa28 + theoretical conversion); measured 15.5 (1955As42), 15.8 (1970Ba18)",
+  "4+": "0.25(12) from intensity balance at the 144 keV level (I_gamma(100) 1955As42); measured 0.28 (1958As64), 0.2 (1970Ba18)",
+  "6+": "0.0020, no uncertainty, from 1970Ba18 (magnetic spectrograph); see six_plus",
+  "8+": "approx. 6E-5 from 1970Ba18 (outside the four-channel model)"
+ },
+ "six_plus": {
+  "units": "I_alpha per 100 alpha decays (ENSDF); unc null = none quoted",
+  "options": {
+   "Ba70": {
+    "I_alpha": 0.002,
+    "unc": null,
+    "source": "1970Ba18: S.A. Baranov, V.M. Shatinskii, V.M. Kulakov, 'Decay of the Isotopes Cf250, 252', Yad. Fiz. 11, 701 (1970) [Sov. J. Nucl. Phys. 11, 393 (1970)]; measured I_alpha (magnetic spectrograph), no uncertainty; ENSDF adopted value"
+   },
+   "Le63": {
+    "I_alpha": 0.0074,
+    "unc": 0.0022,
+    "source": "ENSDF comment: intensity balance at the 298.7 keV level with I_gamma(155) = 0.0020(6) from 1963Le17: C.M. Lederer, 'The Structure of Heavy Nuclei: A Study of Very Weak Alpha Branching', Ph.D. thesis, Univ. California (1963), UCRL-11028"
+   }
+  },
+  "note": "ENSDF: the measured I_alpha and the value deduced from I_gamma are not consistent; the evaluator adopts 1970Ba18 (HF 1180 vs 320(110))."
+ }
 }

@@ -33,12 +33,15 @@ E2, AMU = 1.4399764, 931.49410242            # e²/4πε0 (MeV fm)，原子质�
 RK_A, RK_B, RK_C = DOP853.A, DOP853.B, DOP853.C   # 8 阶 Dormand–Prince 的 Butcher 表（12 级）
 
 
+@lru_cache(maxsize=None)
 def angular_matrix(l, lam):
-    """K=0、J=0 通道基中 Y_λ0 的矩阵 A_λ[ℓ,ℓ'] = sqrt((2ℓ+1)(2ℓ'+1)(2λ+1)/4π)/2 ∫P_ℓ P_λ P_ℓ' dx。"""
+    """K=0、J=0 通道基中 Y_λ0 的矩阵 A_λ[ℓ,ℓ'] = sqrt((2ℓ+1)(2ℓ'+1)(2λ+1)/4π)/2 ∫P_ℓ P_λ P_ℓ' dx（l 为元组；结果只读、缓存）。"""
     x, w = leggauss(40)                       # 被积多项式阶数 ≤ 2·ℓmax + λ，40 点 Gauss 积分精确
     p = np.array([legval(x, [0] * li + [1]) for li in l])
     s = np.sqrt(2 * np.asarray(l) + 1)
-    return (p * w * legval(x, [0] * lam + [1])) @ p.T * np.outer(s, s) / 2 * np.sqrt((2 * lam + 1) / (4 * np.pi))
+    A = (p * w * legval(x, [0] * lam + [1])) @ p.T * np.outer(s, s) / 2 * np.sqrt((2 * lam + 1) / (4 * np.pi))
+    A.flags.writeable = False
+    return A
 
 
 @dataclass
@@ -62,7 +65,7 @@ class System:
         self.lams = 2 * np.arange(1, len(self.beta) + 1)             # 形变多极 λ
         self.c = HBARC ** 2 / (2 * AMU * 4 * ad / (4 + ad))          # ħ²/2μ (MeV fm²)，整数质量数
         self.zz = 2 * zd * E2                                        # Z_α Z_d e² (MeV fm)
-        self.ang = {lam: angular_matrix(self.l, lam) for lam in self.lams}
+        self.ang = {lam: angular_matrix(tuple(self.l.tolist()), int(lam)) for lam in self.lams}
         # 形变位移算符 O = R_d Σ β_λ A_λ = U diag(λ_s) Uᵀ（Ni–Ren 式 (7)），λ_s 为各取向的半径位移
         self.shift, self.U = eigh(self.Rd * sum(b * self.ang[lam] for lam, b in zip(self.lams, self.beta)))
 
@@ -146,6 +149,12 @@ def potential(s, p, r, deformed=True):
     return (np.hstack(g) @ np.concatenate(M).reshape(-1, nch * nch)).reshape(-1, nch, nch)
 
 
+def shape(s, R0, a, r):
+    """核势形状因子矩阵 -∂V/∂V0 = U diag(f_s) Uᵀ 在各 r 处的值，形状 (len(r), nch, nch)；在网格节点上即 F 的对角块。"""
+    f = expit(-(np.atleast_1d(r)[:, None] - R0 - s.shift) / a)
+    return np.einsum("is,ns,js->nij", s.U, f, s.U)
+
+
 @lru_cache(maxsize=8)
 def mesh(N, rm):
     """[0, a] 上的正则化 Lagrange–Legendre 网格（a = rm）。
@@ -182,10 +191,31 @@ def reference(s, p, num, nch=None):
     return np.array([v * np.sign(v[-1]) for v in ref])                # 符号约定：近 a 处尾部为正
 
 
-def nodes(u, thr=1e-4):
-    """各道 u_ℓ(r_n) 的内部节点数；忽略幅度小于该道最大值 thr 倍的点（原点附近和尾部）。"""
-    kept = [row[abs(row) > thr * abs(row).max()] for row in u]
+def nodes(u, thr=1e-4, r=None, rcut=np.inf):
+    """各道 u_ℓ(r_n) 的节点数；忽略幅度小于该道最大值 thr 倍的点（原点附近和尾部）。给出网格 r 时只数 r < rcut 的部分。"""
+    inside = np.ones(u.shape[-1], bool) if r is None else r < rcut
+    kept = [row[inside & (abs(row) > thr * abs(row).max())] for row in u]
     return [int(np.sum(v[:-1] * v[1:] < 0)) for v in kept]
+
+
+def r_vanish(s, p, eps=0.01):
+    """核势消失的半径：最外取向（λ_max）的 Woods–Saxon 降到深度的 eps，r = R0 + λ_max + a·ln(1/eps − 1)。"""
+    return p.R0 + s.shift.max() + p.a * np.log(1 / eps - 1)
+
+
+def wildermuth(s, p, c, num, eps=0.01, wmin=0.01):
+    """Wildermuth 条件：权重 ≥ wmin 的各道在核势范围内（r < r_vanish(s, p, eps)）恰有 n_ℓ = (G−ℓ)/2 个节点。
+
+    泡利原理只在 α 与核芯重叠、核势不为零的区域起作用，所以只数核势消失处以内的节点；核势外 α 只受库仑势，那里由
+    道耦合带入的变号与泡利原理无关。权重 < wmin 的道不检查：极弱道的节点由微小混入决定（252Cf 区域 I 下端 ℓ=6 道
+    权重仅 0.07–0.11%）。eps = 1% 与 0.1% 在 252Cf 上结果相同；判定（Ni–Ren 几何，位次 30–49）给出唯一的位次 44。
+    c 为内区系数（nch·N，欧氏归一）。返回 (各道核势范围内的节点数, 是否满足)。
+    """
+    r, w = mesh(num.N, num.rm)[:2]
+    c = np.reshape(c, (len(s.l), num.N))
+    nd = nodes(c / np.sqrt(num.rm * w), r=r, rcut=r_vanish(s, p, eps))
+    P = (c ** 2).sum(1) / (c ** 2).sum()                             # 各道内区权重
+    return nd, all(k == (s.G - l) // 2 for k, l, p in zip(nd, s.l, P) if p >= wmin)
 
 
 def exterior(s, p, num, E):
@@ -305,9 +335,8 @@ def candidates(s, R0, a, Q, ranks=range(30, 50), num=Numerics(), lo=80.0, hi=240
     （rm = 10 fm 时 V0 偏 0.04 MeV）。
     """
     h0, N, nch = hamiltonian(s, Potential(0.0, R0, a), num), num.N, len(s.l)
-    f = expit(-(mesh(N, num.rm)[0][:, None] - R0 - s.shift) / a)     # 各节点、各取向的形状因子 f_s(r_n)
     F = np.zeros_like(h0)                                            # F = -∂H/∂V0，只连接同一节点
-    F.reshape(nch, N, nch, N)[:, range(N), :, range(N)] = np.einsum("is,ns,js->nij", s.U, f, s.U)
+    F.reshape(nch, N, nch, N)[:, range(N), :, range(N)] = shape(s, R0, a, mesh(N, num.rm)[0])
     W, n = h0 - Q * np.eye(len(h0)), len(h0)                        # W 正定：V0 = 0 时没有能级低于 Q
     ks = range(min(ranks), max(ranks) + 1)
     X = eigh(F, W, subset_by_index=(n - 1 - ks[-1], n - 1 - ks[0]), driver="gvx")[1]  # F x = (1/V0) W x，μ 升序
