@@ -230,7 +230,7 @@ u^{\rm ref}_\ell(r)\ \longrightarrow\ u^{\rm ref}_\ell\!\big(r\,R_0^{\rm ref}/R_
 \begin{equation}
 k^*=\arg\max_{0\le k\le 60}\ \big|\langle \bm c_{\rm ref}(R_0)\,|\,\bm x_k\rangle\big| ,
 \end{equation}
-$\bm x_k$ 为 $B=0$ 谱中第 $k$ 个本征矢（位次从 0 起）。这是绝热定义：位次只是输出的标签，选态与调用顺序无关。随后对该态做 B 自洽（上一节）。
+$\bm x_k$ 为 $B=0$ 谱中第 $k$ 个本征矢（位次从 0 起）。这是本征态定义：衰变态取本征态本身，按与参考态的重叠选择，而不是沿固定位次（按能量排序的同一条分支）跟踪；位次只是输出的标签，选态与调用顺序无关。随后对该态做 B 自洽（上一节）。
 
 \subsection{筛选判据}
 所选态还须满足以下各条，否则该参数点的后验密度为零（\code{bayes.log_prob} 返回 $-\infty$，状态码见表~\ref{tab:status}）。
@@ -298,11 +298,49 @@ V_0\ \leftarrow\ V_0+\frac{\Qexp-\Qm(V_0)}{\partial E/\partial V_0},
 每次迭代是一次完整的 \code{predict}（选态、外区、B 自洽、宽度、$G$ 壳投影）。$|\Qm-\Qexp|<10^{-5}$~MeV 时停止，再外推一步，$V_0^*$ 的误差约 曲率$\times\Delta V_0^2\lesssim10^{-12}$~MeV；最多 8 次。后验中平均约 2.07 次（2 次占 93\%）。
 
 \subsection{Hellmann--Feynman 斜率}
-$H$ 对 $V_0$ 线性，$-\partial H/\partial V_0=F$，故
+所选态满足 $h_B\bm c=E\,\bm c$，$\bm c\T\bm c=1$，其中 $E$ 即 $\Qm$，$h_B=h_0(0)-V_0F-c\,\Phi B\Phi\T$ 为实对称矩阵（第~4.1、4.3 节）。$V_0$ 只经核势线性进入，$\partial h_B/\partial V_0=-F$。下面先把 $B$ 当作固定，最后再计入它的依赖。
+
+\textbf{(1) 对本征方程求导。}两边对 $V_0$ 求导：
 \begin{equation}
-\frac{\partial E}{\partial V_0}=-\bm c\T F\bm c=-\langle\psi|\mathcal F|\psi\rangle\in(-1,0),
+\frac{\partial h_B}{\partial V_0}\bm c+h_B\frac{\partial\bm c}{\partial V_0}=\frac{\partial E}{\partial V_0}\bm c+E\,\frac{\partial\bm c}{\partial V_0}.
 \end{equation}
-$\bm c$ 为 B 自洽后的内区系数（欧氏归一）。$|\partial E/\partial V_0|$ 是态在核势内的“权重”（后验中约 0.72–0.77）。对其余参数 $\partial E/\partial p=\bm c\T(\partial V/\partial p)\bm c$，$\partial V/\partial p$ 只对节点上的局域势矩阵做中心差分（步长 $R_0$、$R_c$：$10^{-4}$；$a$、$\beta$：$10^{-5}$），与对 \code{predict} 的中心差分相对差 $\le10^{-7}$。
+左乘 $\bm c\T$。$h_B$ 对称，故 $\bm c\T h_B=E\,\bm c\T$，两边含 $\partial\bm c/\partial V_0$ 的项都等于 $E\,\bm c\T\partial\bm c/\partial V_0$，相消；再用 $\bm c\T\bm c=1$：
+\begin{equation}
+\frac{\partial E}{\partial V_0}=\bm c\T\frac{\partial h_B}{\partial V_0}\bm c=-\bm c\T F\bm c .
+\label{eq:hf-c}
+\end{equation}
+只需当前的本征矢 $\bm c$，不需要它随 $V_0$ 的变化。\code{qforward.predict} 中对应的代码为
+\begin{center}
+\code{dEdV0 = -np.einsum("in,nij,jn->", c, shape(...), c)}
+\end{center}
+\code{shape} 给出各节点的 $\mathcal F(r_n)$；EC 代理中为 $-\bm x\T F\bm x$（第~\ref{sec:ec} 节）。
+
+\textbf{(2) 化为积分。}$F_{\ell n,\ell'n'}=\delta_{nn'}\mathcal F_{\ell\ell'}(r_n)$，$u_\ell(r_n)=c_{\ell n}/\sqrt{a_mw_n}$（第~4.1 节），故
+\begin{equation}
+\bm c\T F\bm c=\sum_n\sum_{\ell\ell'}c_{\ell n}\,\mathcal F_{\ell\ell'}(r_n)\,c_{\ell'n}
+=\sum_n a_mw_n\,u\T(r_n)\,\mathcal F(r_n)\,u(r_n)
+\simeq\int_0^{a_m}u\T(r)\,\mathcal F(r)\,u(r)\,\dd r ,
+\end{equation}
+即该积分的 Gauss 求积；同理 $\bm c\T\bm c=\int_0^{a_m}\sum_\ell u_\ell^2\,\dd r=1$。用 $V_N=-V_0\mathcal F$ 写成论文中的形式：
+\begin{equation}
+\frac{\partial E}{\partial V_0}=-\int_0^{a_m}u\T\mathcal F u\,\dd r=\frac{1}{V_0}\int_0^{a_m}\sum_{\ell\ell'}u_\ell(r)\,(V_N)_{\ell\ell'}(r)\,u_{\ell'}(r)\,\dd r .
+\end{equation}
+
+\textbf{(3) 取向分量与取值范围。}代入 $\mathcal F=U\,\mathrm{diag}[f(r-R_0-\lambda_s)]\,U\T$，令 $\tilde u_s(r)=\sum_\ell U_{\ell s}u_\ell(r)$ 为取向族 $s$ 的分量：
+\begin{equation}
+\frac{\partial E}{\partial V_0}=-\sum_s\int_0^{a_m}f(r-R_0-\lambda_s)\,\tilde u_s(r)^2\,\dd r .
+\end{equation}
+$U$ 正交，故 $\sum_s\int_0^{a_m}\tilde u_s^2\,\dd r=1$；又 $0<f<1$，所以 $\partial E/\partial V_0\in(-1,0)$。这在网格上同样严格成立：$\bm c\T F\bm c=\sum_n\sum_s f(r_n-R_0-\lambda_s)\,(U\T\bm c_n)_s^2$，$\bm c_n$ 为节点 $n$ 上的 4 维系数，且 $\sum_n\sum_s(U\T\bm c_n)_s^2=\bm c\T\bm c=1$。$|\partial E/\partial V_0|$ 是态在核势内的权重，每个取向族按自身的 Woods--Saxon 形状因子加权：参考几何下为 $0.7316$，后验中约 $0.72$–$0.77$。$B$ 固定时 $h_B$ 的每个本征值因而随 $V_0$ 严格单调下降，这是第~6.4 节 Sturm 写法中位次与 $V_0$ 一一对应的依据。
+
+\textbf{(4) 计入 $B$ 的依赖。}$B$ 由外区在能量 $E$ 处求出，外区传播含完整耦合势（包括 $a_m$ 以外的核势尾），所以 $B=B(E,V_0)$。Bloch 项对能量的贡献为 $-c\,u(a_m)\T B\,u(a_m)$，$u(a_m)=\Phi\T\bm c$。对自洽条件 $E=\bm c\T h_B\big(B(E,V_0)\big)\bm c$ 求全导数（含 $\partial\bm c$ 的项同 (1) 相消）：
+\begin{equation}
+\frac{\dd E}{\dd V_0}=-\bm c\T F\bm c-c\,u(a_m)\T\Big[\frac{\partial B}{\partial V_0}+\frac{\partial B}{\partial E}\frac{\dd E}{\dd V_0}\Big]u(a_m)
+\;\Longrightarrow\;
+\frac{\dd E}{\dd V_0}=\frac{-\bm c\T F\bm c-c\,u(a_m)\T\dfrac{\partial B}{\partial V_0}u(a_m)}{1+c\,u(a_m)\T\dfrac{\partial B}{\partial E}u(a_m)} .
+\end{equation}
+两处修正都正比于 $|u(a_m)|^2$；分子的修正就是 $a_m$ 以外那段核势尾的贡献。参考几何（位次 44，$V_0=155.147$~MeV；$\partial B/\partial E$、$\partial B/\partial V_0$ 用步长 $10^{-3}$~MeV 的中心差分）下 $|u(a_m)|^2=1.4\times10^{-9}$~fm$^{-1}$，分母的修正为 $4.7\times10^{-10}$，分子的修正为 $5\times10^{-15}$（主项 $0.7316$）。代码用式~\eqref{eq:hf-c}，即固定 $B$、以 $B$ 自洽后的 $\bm c$ 求值。它与对完整 \code{predict}（含 $B$ 自洽与外区）的 $\Qm$ 做中心差分（步长 $10^{-3}$~MeV）相比，相对差为 $1.7$–$5.8\times10^{-10}$（\code{python3 qforward.py} 自检的三个点），与分母修正同量级。
+
+\textbf{(5) 其余参数。}同样的推导给出 $\partial E/\partial p=\bm c\T(\partial V/\partial p)\bm c$，$\partial V/\partial p$ 只对节点上的局域势矩阵做中心差分（步长 $R_0$、$R_c$：$10^{-4}$；$a$、$\beta$：$10^{-5}$），与对 \code{predict} 的中心差分相对差 $\le10^{-7}$。
 
 \subsection{初值外推}
 每个进程缓存已算点 $(\theta_j,V_0^*(\theta_j),\nabla_\theta V_0^*)$，其中
@@ -575,7 +613,7 @@ $\chi^2_{\min}$ & 1.96 & 0.10 \\
 \item 只判定了 ${}^{252}$Cf；其他核需逐个判定，位次可能不同。
 \item 判据“Wildermuth 节点（核势范围内，$\varepsilon=1\%$）+ $w_G\ge0.5$”是建模假设；截到核表面时判定不唯一。$w_G$ 随形变减小，相当于 $\beta_2\lesssim0.30$ 的上限。
 \item 四道（$0^+$–$6^+$）截断是建模选择；加道会改变位次编号（分区 42|43），须靠重叠重新对应。
-\item 能级交叉是多峰的根源，现做法为保持本征态（绝热）定义并分区求证据；交叉带的处理（模型偏差、B(E2) 约束、透热模型）尚未比较。
+\item 能级交叉是多峰的根源，现做法为保持本征态定义并分区求证据；交叉带的处理（模型偏差、B(E2) 约束、透热模型）尚未比较。
 \item 证据用重要性抽样，依赖本区后验近似单峰；判据不满足的点按 $L=0$ 计入。
 \item 超参数（$\sigma_T$、$\sigma_b$、$6^+$ 的 50\% 误差、先验 $\sigma$）固定，敏感性用重加权检查，没有边缘化。
 \item $\beta_2,\beta_4$ 的名义值取自 Ni--Ren 表 I，非测量值。
